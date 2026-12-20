@@ -1,3 +1,3 @@
 """CookShelf: self-hosted library of cookbooks (PDF, EPUB, photographed pages)."""
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
