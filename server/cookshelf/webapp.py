@@ -207,6 +207,26 @@ def create_app(config: Config) -> Flask:
             "WHERE cb.book_id = ? AND c.user_id = ?", book_id, g.user["id"])]
         return jsonify(row)
 
+    @app.route("/api/books/<book_id>/name", methods=["PUT", "DELETE"])
+    @logged_in(admin=True)
+    def rename_book(book_id):
+        """Change the title and author of a book. DELETE goes back to the scanner's guess."""
+        if not db.one("SELECT 1 FROM books WHERE id = ?", book_id):
+            abort(404, "Livre introuvable")
+        if request.method == "DELETE":
+            db.execute("DELETE FROM book_names WHERE book_id = ?", book_id)
+            do_rescan()
+            return jsonify(ok=True)
+        data = body()
+        title = str(data.get("title", "")).strip()[:300]
+        author = str(data.get("author", "")).strip()[:200]
+        if not title:
+            abort(400, "Un titre est nécessaire")
+        db.execute("INSERT OR REPLACE INTO book_names VALUES (?,?,?)", book_id, title, author)
+        db.execute("UPDATE books SET title = ?, author = ? WHERE id = ?", title, author, book_id)
+        log.info("%s renamed book %s to '%s' / '%s'", g.user["username"], book_id, title, author)
+        return jsonify(title=title, author=author)
+
     bad_covers: set[Path] = set()  # files that cannot be turned into a picture
     warm_lock = threading.Lock()
 

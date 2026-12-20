@@ -6,6 +6,7 @@ import '../api.dart';
 import '../bookmark_sync.dart';
 import '../downloads.dart';
 import '../file_tree.dart';
+import '../fullscreen.dart';
 import '../models.dart';
 import '../offline.dart';
 import '../sync_queue.dart';
@@ -60,6 +61,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // Streaming a file that is not on the device, after "Essayer en ligne".
   bool _tryOnline = false;
 
+  // Full screen hides the app bar; the PDF's own toolbar stays.
+  bool _fullscreen = false;
+  void Function()? _stopListening;
+
   // The screen stays on while you cook. Remembered.
   late bool _keepAwake = widget.api.prefs.getBool('keep_awake') ?? true;
 
@@ -86,6 +91,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     super.initState();
     _startPage = widget.startPage;
     widget.downloads.addListener(_redraw);
+    _stopListening = listenFullscreenExit(() {
+      if (mounted && _fullscreen) setState(() => _fullscreen = false);
+    });
     _applyKeepAwake();
     final item = _item;
     if (item != null) _marks.refresh(item.id).then((_) => _redraw());
@@ -94,6 +102,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   void dispose() {
     widget.downloads.removeListener(_redraw);
+    _stopListening?.call();
+    if (_fullscreen) setFullscreen(false);
     WakelockPlus.disable().catchError((_) {});
     super.dispose();
   }
@@ -120,6 +130,60 @@ class _ReaderScreenState extends State<ReaderScreen> {
       !_tryOnline &&
       widget.offline.filePath(widget.book.id, item.id) == null &&
       (widget.api.offlineMode || widget.serverUnreachable);
+
+  void _toggleFullscreen() {
+    setState(() => _fullscreen = !_fullscreen);
+    setFullscreen(_fullscreen);
+  }
+
+  /// Edit the book's title and author (admin). Kept by the server across rescans.
+  Future<void> _rename() async {
+    final book = widget.book;
+    final title = TextEditingController(text: book.title);
+    final author = TextEditingController(text: book.author);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Renommer le livre'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: title,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Titre'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: author,
+              decoration:
+                  const InputDecoration(labelText: 'Auteur (facultatif)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Annuler')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Enregistrer')),
+        ],
+      ),
+    );
+    if (ok != true || title.text.trim().isEmpty) return;
+    try {
+      final reply = await widget.api.call('PUT', '/books/${book.id}/name',
+          {'title': title.text.trim(), 'author': author.text.trim()}) as Map;
+      setState(() {
+        book.title = reply['title'] as String;
+        book.author = reply['author'] as String;
+      });
+      if (mounted) showMessage(context, 'Livre renommé');
+    } catch (e) {
+      if (mounted) showMessage(context, '$e');
+    }
+  }
 
   void _go(int page) {
     final item = _item;
@@ -232,8 +296,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 child: SingleChildScrollView(
                   controller: scroll,
                   padding: const EdgeInsets.all(16),
-                  child: SelectableText(
-                      text!.isEmpty ? 'Aucun texte trouvé sur cette page.' : text),
+                  child: SelectableText(text!.isEmpty
+                      ? 'Aucun texte trouvé sur cette page.'
+                      : text),
                 ),
               ),
             ],
@@ -280,8 +345,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
         );
         if (read != true) return null;
         if (mounted) showMessage(context, 'Lecture de la page…');
-        reply = await widget.api.call('GET',
-            '/items/${item.id}/pages/$_page/text?ocr=1', null,
+        reply = await widget.api.call(
+            'GET',
+            '/items/${item.id}/pages/$_page/text?ocr=1',
+            null,
             const Duration(minutes: 3)) as Map;
       }
       return reply['text'] as String? ?? '';
@@ -352,7 +419,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         if (size != null) size,
                       ].join(' · ')),
                   if (missing.length > 1)
-                    option('choose', Icons.checklist, 'Choisir quoi télécharger'),
+                    option(
+                        'choose', Icons.checklist, 'Choisir quoi télécharger'),
                 ],
                 if (saved) ...[
                   if (all.length > 1)
@@ -370,7 +438,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (choice == null || !mounted) return;
     switch (choice) {
       case 'all':
-        await widget.downloads.start(book, only: {for (final i in missing) i.id});
+        await widget.downloads
+            .start(book, only: {for (final i in missing) i.id});
       case 'choose':
         final ids =
             await Navigator.of(context).push(MaterialPageRoute<Set<String>>(
@@ -422,8 +491,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onDownload: widget.api.offlineMode
             ? null
             : () => widget.downloads.start(widget.book, only: {item.id}),
-        onTryAnyway:
-            widget.api.offlineMode ? null : () => setState(() => _tryOnline = true),
+        onTryAnyway: widget.api.offlineMode
+            ? null
+            : () => setState(() => _tryOnline = true),
       );
     }
     return item.isEpub
@@ -442,7 +512,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
             bookId: widget.book.id,
             item: item,
             startPage: _startPage,
-            onPage: _shown);
+            onPage: _shown,
+            fullscreen: _fullscreen,
+            onFullscreen: _toggleFullscreen,
+            bookmarked: _marks.on(item.id, _page) != null,
+            onBookmark: _bookmarkHere,
+            onCopy: _copyText,
+            onPreviousFile: _index > 0 ? () => _chooseFile(_index - 1) : null,
+            onNextFile: _index < _documents.length - 1
+                ? () => _chooseFile(_index + 1)
+                : null);
   }
 
   @override
@@ -452,86 +531,102 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final marked = item != null && _marks.on(item.id, _page) != null;
     final status = widget.downloads.status(book.id);
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          _documents.length > 1 && item != null
-              ? '${book.title} · ${item.label}'
-              : book.title,
-          overflow: TextOverflow.ellipsis,
-        ),
-        actions: [
-          if (item != null && !_unavailable(item)) ...[
-            IconButton(
-              tooltip: marked ? 'Modifier le signet' : 'Ajouter un signet ici',
-              icon: Icon(marked ? Icons.bookmark : Icons.bookmark_border),
-              color: marked ? Colors.redAccent : null,
-              onPressed: _bookmarkHere,
-            ),
-            IconButton(
-              tooltip: 'Copier le texte de la page',
-              icon: const Icon(Icons.copy_all_outlined),
-              onPressed: _copyText,
-            ),
-          ],
-          IconButton(
-            tooltip: 'Favori',
-            icon: Icon(book.favourite ? Icons.favorite : Icons.favorite_border),
-            color: book.favourite ? Colors.redAccent : null,
-            onPressed: _toggleFavourite,
-          ),
-          PopupMenuButton<String>(
-            onSelected: (choice) async {
-              switch (choice) {
-                case 'bookmarks':
-                  await _showBookmarks();
-                case 'file':
-                  await _pickFile();
-                case 'collections':
-                  await showCollectionsSheet(
-                      context, widget.api, book.id, () {});
-                case 'download':
-                  await _downloadMenu();
-                case 'ocr':
-                  await _ocrBook();
-                case 'awake':
-                  _toggleKeepAwake();
-              }
-            },
-            itemBuilder: (_) => [
-              if (item != null)
-                const PopupMenuItem(
-                    value: 'bookmarks', child: Text('Signets de ce livre')),
-              if (_documents.length > 1)
-                const PopupMenuItem(
-                    value: 'file', child: Text('Choisir un fichier')),
-              const PopupMenuItem(
-                  value: 'collections', child: Text('Collections')),
-              if (widget.offline.supported)
-                const PopupMenuItem(
-                    value: 'download', child: Text('Télécharger')),
-              if (item != null &&
-                  item.canOcr &&
-                  !widget.api.offlineMode &&
-                  !widget.serverUnreachable)
-                const PopupMenuItem(
-                    value: 'ocr', child: Text('Lire par OCR (rendre cherchable)')),
-              CheckedPopupMenuItem(
-                  value: 'awake',
-                  checked: _keepAwake,
-                  child: const Text('Garder l’écran allumé')),
-            ],
-          ),
-        ],
-        bottom: status == null
-            ? null
-            : PreferredSize(
-                preferredSize: const Size.fromHeight(24),
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Text(status, style: const TextStyle(fontSize: 12)),
-                ),
+      appBar: _fullscreen
+          ? null
+          : AppBar(
+              title: Text(
+                _documents.length > 1 && item != null
+                    ? '${book.title} · ${item.label}'
+                    : book.title,
+                overflow: TextOverflow.ellipsis,
               ),
-      ),
+              actions: [
+                if (widget.api.isAdmin &&
+                    !widget.api.offlineMode &&
+                    !widget.serverUnreachable)
+                  IconButton(
+                    tooltip: 'Renommer le livre',
+                    icon: const Icon(Icons.edit_outlined),
+                    onPressed: _rename,
+                  ),
+                // A PDF has these on its own toolbar.
+                if (item != null && item.isEpub && !_unavailable(item)) ...[
+                  IconButton(
+                    tooltip:
+                        marked ? 'Modifier le signet' : 'Ajouter un signet ici',
+                    icon: Icon(marked ? Icons.bookmark : Icons.bookmark_border),
+                    color: marked ? Colors.redAccent : null,
+                    onPressed: _bookmarkHere,
+                  ),
+                  IconButton(
+                    tooltip: 'Copier le texte de la page',
+                    icon: const Icon(Icons.copy_all_outlined),
+                    onPressed: _copyText,
+                  ),
+                ],
+                IconButton(
+                  tooltip: 'Favori',
+                  icon: Icon(
+                      book.favourite ? Icons.favorite : Icons.favorite_border),
+                  color: book.favourite ? Colors.redAccent : null,
+                  onPressed: _toggleFavourite,
+                ),
+                PopupMenuButton<String>(
+                  onSelected: (choice) async {
+                    switch (choice) {
+                      case 'bookmarks':
+                        await _showBookmarks();
+                      case 'file':
+                        await _pickFile();
+                      case 'collections':
+                        await showCollectionsSheet(
+                            context, widget.api, book.id, () {});
+                      case 'download':
+                        await _downloadMenu();
+                      case 'ocr':
+                        await _ocrBook();
+                      case 'awake':
+                        _toggleKeepAwake();
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (item != null)
+                      const PopupMenuItem(
+                          value: 'bookmarks',
+                          child: Text('Signets de ce livre')),
+                    if (_documents.length > 1)
+                      const PopupMenuItem(
+                          value: 'file', child: Text('Choisir un fichier')),
+                    const PopupMenuItem(
+                        value: 'collections', child: Text('Collections')),
+                    if (widget.offline.supported)
+                      const PopupMenuItem(
+                          value: 'download', child: Text('Télécharger')),
+                    if (item != null &&
+                        item.canOcr &&
+                        !widget.api.offlineMode &&
+                        !widget.serverUnreachable)
+                      const PopupMenuItem(
+                          value: 'ocr',
+                          child: Text('Lire par OCR (rendre cherchable)')),
+                    CheckedPopupMenuItem(
+                        value: 'awake',
+                        checked: _keepAwake,
+                        child: const Text('Garder l’écran allumé')),
+                  ],
+                ),
+              ],
+              bottom: status == null
+                  ? null
+                  : PreferredSize(
+                      preferredSize: const Size.fromHeight(24),
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child:
+                            Text(status, style: const TextStyle(fontSize: 12)),
+                      ),
+                    ),
+            ),
       body: item == null
           ? const Center(child: Text('Rien à lire dans ce livre.'))
           : _body(item),

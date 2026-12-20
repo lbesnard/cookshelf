@@ -42,6 +42,12 @@ def rescan(config: Config, db: Database) -> int:
                     for n, item in enumerate(book.items)
                 ],
             )
+        # Names changed by hand win over what the scanner guesses.
+        conn.execute(
+            "UPDATE books SET "
+            "title = (SELECT title FROM book_names n WHERE n.book_id = books.id), "
+            "author = (SELECT author FROM book_names n WHERE n.book_id = books.id) "
+            "WHERE id IN (SELECT book_id FROM book_names)")
         # Forget the text of files that are gone.
         conn.execute("DELETE FROM indexed WHERE item_id NOT IN (SELECT id FROM items)")
         conn.execute("DELETE FROM page_text WHERE item_id NOT IN (SELECT id FROM items)")

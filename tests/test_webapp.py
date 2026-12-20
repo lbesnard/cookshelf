@@ -301,3 +301,27 @@ def test_https_behind_proxy_gives_secure_cookie(config, monkeypatch):
     reply = app.test_client().post("/api/login", json={"username": "admin", "password": PASSWORD},
                                    headers={"X-Forwarded-Proto": "https"})
     assert "Secure" in reply.headers["Set-Cookie"]
+
+
+def test_admin_can_rename_a_book_and_it_survives_a_rescan(app, config):
+    client, headers = login(app)
+    book = book_named(client, headers, "Autre")
+    url = f"/api/books/{book['id']}/name"
+    done = client.put(url, json={"title": "Pâte à choux", "author": "Mamie"}, headers=headers)
+    assert done.get_json() == {"title": "Pâte à choux", "author": "Mamie"}
+    renamed = book_named(client, headers, "Pâte à choux")
+    assert (renamed["id"], renamed["author"]) == (book["id"], "Mamie")
+    client.post("/api/scan", headers=headers)
+    assert book_named(client, headers, "Pâte à choux")["id"] == book["id"]
+    assert client.put(url, json={"title": "  "}, headers=headers).status_code == 400
+    # Back to what the scanner makes of the file name.
+    assert client.delete(url, headers=headers).status_code == 200
+    assert book_named(client, headers, "Autre")["author"] == ""
+
+
+def test_only_admin_can_rename(app):
+    client, headers = login(app)
+    book = book_named(client, headers, "Autre")
+    kid, kid_headers = login(app, "kid")
+    assert kid.put(f"/api/books/{book['id']}/name", json={"title": "x"}, headers=kid_headers).status_code == 403
+    assert client.put("/api/books/nope/name", json={"title": "x"}, headers=headers).status_code == 404

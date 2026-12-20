@@ -95,6 +95,15 @@ MIGRATIONS = [
         tokenize = 'unicode61 remove_diacritics 2'
     );
     """,
+    # Names changed by hand. No foreign key: a rescan rebuilds `books`, and the
+    # name must be applied again, not lost.
+    """
+    CREATE TABLE book_names (
+        book_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        author TEXT NOT NULL
+    );
+    """,
 ]
 
 

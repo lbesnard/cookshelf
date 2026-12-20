@@ -145,8 +145,8 @@ class Book {
   });
 
   final String id;
-  final String title;
-  final String author;
+  String title;
+  String author;
   final List<BookItem> items;
   bool favourite;
 
