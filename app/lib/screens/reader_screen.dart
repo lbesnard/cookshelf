@@ -13,7 +13,9 @@ import '../sync_queue.dart';
 import '../widgets/bookmarks_sheet.dart';
 import '../widgets/collections_sheet.dart';
 import '../widgets/dialogs.dart';
+import '../widgets/edit_book.dart';
 import '../widgets/epub_view.dart';
+import '../widgets/media_body.dart';
 import '../widgets/not_downloaded.dart';
 import '../widgets/pdf_view.dart';
 import 'files_screen.dart';
@@ -136,53 +138,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
     setFullscreen(_fullscreen);
   }
 
-  /// Edit the book's title and author (admin). Kept by the server across rescans.
+  /// Name (admin) and tags (everyone). Kept by the server across rescans.
   Future<void> _rename() async {
     final book = widget.book;
-    final title = TextEditingController(text: book.title);
-    final author = TextEditingController(text: book.author);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Renommer le livre'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: title,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: 'Titre'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: author,
-              decoration:
-                  const InputDecoration(labelText: 'Auteur (facultatif)'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Annuler')),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Enregistrer')),
-        ],
-      ),
-    );
-    if (ok != true || title.text.trim().isEmpty) return;
-    try {
-      final reply = await widget.api.call('PUT', '/books/${book.id}/name',
-          {'title': title.text.trim(), 'author': author.text.trim()}) as Map;
-      setState(() {
-        book.title = reply['title'] as String;
-        book.author = reply['author'] as String;
-      });
-      if (mounted) showMessage(context, 'Livre renommé');
-    } catch (e) {
-      if (mounted) showMessage(context, '$e');
-    }
+    final done = await editBook(context, widget.api,
+        bookId: book.id,
+        title: book.title,
+        author: book.author,
+        tags: book.tags);
+    if (done == null) return;
+    setState(() {
+      book.title = done.title;
+      book.author = done.author;
+      book.tags = done.tags;
+    });
+    if (mounted) showMessage(context, 'Enregistré');
   }
 
   void _go(int page) {
@@ -234,16 +204,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
       final changed = await askBookmark(context,
           title: existing.title,
           note: existing.note,
-          heading: 'Signet, page $_page');
+          heading: 'Marque-page, page $_page');
       if (changed != null) {
         await _marks.edit(item.id, existing.id!, changed.title, changed.note);
       }
     } else {
       final made = await askBookmark(context,
-          title: 'Page $_page', heading: 'Nouveau signet, page $_page');
+          title: 'Page $_page', heading: 'Nouveau marque-page, page $_page');
       if (made != null) {
         await _marks.add(item.id, _page, made.title, made.note);
-        if (mounted) showMessage(context, 'Signet enregistré');
+        if (mounted) showMessage(context, 'Marque-page enregistré');
       }
     }
     _redraw();
@@ -361,6 +331,26 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<void> _ocrBook() async {
     final item = _item;
     if (item == null) return;
+    if (item.searchable && !item.canOcr) {
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('OCR'),
+          content: const Text(
+              'Ce livre contient déjà du texte : la recherche et la copie fonctionnent. '
+              'Relancer l’OCR n’est utile que si le texte est mauvais.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Annuler')),
+            FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Lancer quand même')),
+          ],
+        ),
+      );
+      if (go != true) return;
+    }
     try {
       await widget.api.call('POST', '/items/${item.id}/ocr');
       if (mounted) {
@@ -541,19 +531,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 overflow: TextOverflow.ellipsis,
               ),
               actions: [
-                if (widget.api.isAdmin &&
-                    !widget.api.offlineMode &&
-                    !widget.serverUnreachable)
+                if (!widget.api.offlineMode && !widget.serverUnreachable)
                   IconButton(
-                    tooltip: 'Renommer le livre',
+                    tooltip: 'Modifier : nom et étiquettes',
                     icon: const Icon(Icons.edit_outlined),
                     onPressed: _rename,
                   ),
                 // A PDF has these on its own toolbar.
                 if (item != null && item.isEpub && !_unavailable(item)) ...[
                   IconButton(
-                    tooltip:
-                        marked ? 'Modifier le signet' : 'Ajouter un signet ici',
+                    tooltip: marked
+                        ? 'Modifier le marque-page'
+                        : 'Ajouter un marque-page ici',
                     icon: Icon(marked ? Icons.bookmark : Icons.bookmark_border),
                     color: marked ? Colors.redAccent : null,
                     onPressed: _bookmarkHere,
@@ -578,6 +567,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         await _showBookmarks();
                       case 'file':
                         await _pickFile();
+                      case 'media':
+                        await Navigator.of(context)
+                            .push(MaterialPageRoute<void>(
+                                builder: (_) => Scaffold(
+                                      appBar: AppBar(title: Text(book.title)),
+                                      body: MediaBody(
+                                          api: widget.api, items: book.media),
+                                    )));
                       case 'collections':
                         await showCollectionsSheet(
                             context, widget.api, book.id, () {});
@@ -593,22 +590,25 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     if (item != null)
                       const PopupMenuItem(
                           value: 'bookmarks',
-                          child: Text('Signets de ce livre')),
+                          child: Text('Marque-pages du livre')),
                     if (_documents.length > 1)
                       const PopupMenuItem(
                           value: 'file', child: Text('Choisir un fichier')),
+                    if (_documents.isNotEmpty && book.media.isNotEmpty)
+                      const PopupMenuItem(
+                          value: 'media', child: Text('Vidéos et photos')),
                     const PopupMenuItem(
                         value: 'collections', child: Text('Collections')),
                     if (widget.offline.supported)
                       const PopupMenuItem(
                           value: 'download', child: Text('Télécharger')),
                     if (item != null &&
-                        item.canOcr &&
+                        (item.kind == 'pdf' || item.kind == 'pages') &&
                         !widget.api.offlineMode &&
                         !widget.serverUnreachable)
                       const PopupMenuItem(
                           value: 'ocr',
-                          child: Text('Lire par OCR (rendre cherchable)')),
+                          child: Text('OCR : reconnaître le texte du livre')),
                     CheckedPopupMenuItem(
                         value: 'awake',
                         checked: _keepAwake,
@@ -628,7 +628,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     ),
             ),
       body: item == null
-          ? const Center(child: Text('Rien à lire dans ce livre.'))
+          ? (book.media.isNotEmpty
+              ? MediaBody(api: widget.api, items: book.media)
+              : const Center(child: Text('Rien à lire dans ce livre.')))
           : _body(item),
     );
   }

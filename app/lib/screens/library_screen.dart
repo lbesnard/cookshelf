@@ -8,6 +8,7 @@ import '../api.dart';
 import '../downloads.dart';
 import '../file_tree.dart';
 import '../models.dart';
+import '../widgets/edit_book.dart';
 import '../bookmark_sync.dart';
 import '../offline.dart';
 import '../sync_queue.dart';
@@ -36,6 +37,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   LibraryFilter _filter = LibraryFilter.all;
   String _query = '';
   String? _category;
+  String? _tag;
   bool _loading = true;
   bool _isOffline = false;
   late bool _tree = widget.api.prefs.getBool('tree_view') ?? false;
@@ -113,7 +115,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final on = !widget.api.offlineMode;
     await widget.api.setOfflineMode(on);
     if (on) {
-      _message('Mode hors ligne : rien n’est envoyé tant que vous ne le désactivez pas');
+      _message(
+          'Mode hors ligne : rien n’est envoyé tant que vous ne le désactivez pas');
     }
     setState(() => _loading = true);
     await _load(); // off: catches up with the server
@@ -135,9 +138,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   /// Every recipe bookmarked in any book; one tap opens it at that page.
   Future<void> _showBookmarks() async {
-    final chosen = await Navigator.of(context).push(
-        MaterialPageRoute<PageMark>(
-            builder: (_) => BookmarksScreen(api: widget.api)));
+    final chosen = await Navigator.of(context).push(MaterialPageRoute<PageMark>(
+        builder: (_) => BookmarksScreen(api: widget.api)));
     if (chosen != null) {
       await _openBook(chosen.bookId, itemId: chosen.itemId, page: chosen.page);
     }
@@ -145,8 +147,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   /// Search inside the books; a result opens the book at that page.
   Future<void> _searchInside() async {
-    final chosen = await Navigator.of(context).push(MaterialPageRoute<SearchHit>(
-        builder: (_) => SearchScreen(api: widget.api, initial: _query)));
+    final chosen = await Navigator.of(context).push(
+        MaterialPageRoute<SearchHit>(
+            builder: (_) => SearchScreen(api: widget.api, initial: _query)));
     if (chosen != null) {
       await _openBook(chosen.bookId,
           itemId: chosen.itemId.isEmpty ? null : chosen.itemId,
@@ -160,9 +163,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // Known to be offline and downloaded: don't wait for the server at all.
     if (book == null || !(_isOffline || widget.api.offlineMode)) {
       try {
-        book = Book.fromJson(
-            await widget.api.call('GET', '/books/$id', null, _quick)
-                as Map<String, dynamic>);
+        book = Book.fromJson(await widget.api
+            .call('GET', '/books/$id', null, _quick) as Map<String, dynamic>);
         fromDevice = false;
       } catch (_) {
         // Fall back to the downloaded copy.
@@ -204,6 +206,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       return Icons.menu_book_outlined;
     }
     if (kinds.contains('pages')) return Icons.photo_library_outlined;
+    if (kinds.contains('video') && !kinds.contains('pdf')) {
+      return Icons.play_circle_outline;
+    }
     return Icons.picture_as_pdf_outlined;
   }
 
@@ -353,6 +358,28 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ].join(' · '),
                     style: text.bodyMedium,
                   ),
+                  if (book.tags.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 2,
+                        children: [
+                          for (final tag in book.tags)
+                            InkWell(
+                              onTap: () => setState(() => _tag = tag),
+                              child: Chip(
+                                label: Text(tag,
+                                    style: const TextStyle(fontSize: 11)),
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   if (_offline.bookIds.contains(book.id))
                     Text(
                         '${formatBytes(_offline.bookSize(book.id))} sur cet appareil',
@@ -370,10 +397,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 icon: const Icon(Icons.delete_outline),
                 onPressed: () => _removeDownload(book),
               ),
+            if (!_isOffline && !widget.api.offlineMode)
+              IconButton(
+                tooltip: 'Modifier : nom et étiquettes',
+                icon: const Icon(Icons.edit_outlined),
+                onPressed: () => _edit(book),
+              ),
             IconButton(
               tooltip: 'Favori',
-              icon: Icon(
-                  book.favourite ? Icons.favorite : Icons.favorite_border),
+              icon:
+                  Icon(book.favourite ? Icons.favorite : Icons.favorite_border),
               color: book.favourite ? Colors.redAccent : null,
               onPressed: () => _toggleFavourite(book),
             ),
@@ -381,6 +414,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _edit(BookSummary book) async {
+    final done = await editBook(context, widget.api,
+        bookId: book.id,
+        title: book.title,
+        author: book.author,
+        tags: book.tags);
+    if (done != null) await _load();
   }
 
   Widget _coverImage(BookSummary book, Widget icon) {
@@ -424,10 +466,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
         .where((c) => c.isNotEmpty)
         .toList()
       ..sort();
+    final tags = ({for (final l in _books) ...l.tags}.toList()..sort());
     final shown = filterBooks(
       _books,
       query: _query,
       category: _category,
+      tag: _tag,
       filter: _collectionId != null && _filter == LibraryFilter.all
           ? LibraryFilter.collection
           : _filter,
@@ -469,7 +513,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               onPressed: _searchInside,
               icon: const Icon(Icons.manage_search)),
           IconButton(
-              tooltip: 'Mes recettes (signets)',
+              tooltip: 'Mes recettes (marque-pages)',
               onPressed: _showBookmarks,
               icon: const Icon(Icons.bookmarks_outlined)),
           ThemeButton(api: widget.api),
@@ -483,7 +527,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
               if (choice == 'scan') await _rescan();
               if (choice == 'settings' && context.mounted) {
                 await Navigator.of(context).push(MaterialPageRoute<void>(
-                    builder: (_) => SettingsScreen(offline: _offline, api: widget.api)));
+                    builder: (_) =>
+                        SettingsScreen(offline: _offline, api: widget.api)));
                 _redraw();
               }
               if (choice == 'folders' && context.mounted) {
@@ -498,7 +543,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 const PopupMenuItem(
                     value: 'folders', child: Text('Organiser les dossiers')),
                 const PopupMenuItem(
-                    value: 'scan', child: Text('Resynchroniser la bibliothèque')),
+                    value: 'scan',
+                    child: Text('Resynchroniser la bibliothèque')),
               ],
               PopupMenuItem(
                   value: 'logout',
@@ -545,13 +591,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 DropdownButton<String?>(
                   value: categories.contains(_category) ? _category : null,
                   items: [
-                    const DropdownMenuItem(child: Text('Toutes les catégories')),
+                    const DropdownMenuItem(
+                        child: Text('Toutes les catégories')),
                     for (final c in categories)
                       DropdownMenuItem(
                           value: c, child: Text(c.replaceAll('_', ' '))),
                   ],
                   onChanged: (v) => setState(() => _category = v),
                 ),
+                if (tags.isNotEmpty) ...[
+                  const SizedBox(width: 12),
+                  DropdownButton<String?>(
+                    value: tags.contains(_tag) ? _tag : null,
+                    items: [
+                      const DropdownMenuItem(
+                          child: Text('Toutes les étiquettes')),
+                      for (final t in tags)
+                        DropdownMenuItem(value: t, child: Text(t)),
+                    ],
+                    onChanged: (v) => setState(() => _tag = v),
+                  ),
+                ],
                 if (_collections.isNotEmpty) ...[
                   const SizedBox(width: 12),
                   DropdownButton<int?>(
@@ -559,7 +619,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         ? _collectionId
                         : null,
                     items: [
-                      const DropdownMenuItem(child: Text('Toutes les collections')),
+                      const DropdownMenuItem(
+                          child: Text('Toutes les collections')),
                       for (final c in _collections)
                         DropdownMenuItem(value: c.id, child: Text(c.name)),
                     ],

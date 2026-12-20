@@ -2,18 +2,20 @@
 
 import functools
 import logging
+import mimetypes
 import os
 import re
 import unicodedata
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import __version__, auth, covers
+from . import __version__, auth, covers, pdfs
 from .config import Config
 from .db import Database
 from .indexer import Indexer
@@ -168,9 +170,13 @@ def create_app(config: Config) -> Flask:
             """,
             uid, uid, uid,
         )
+        tags: dict[str, list[str]] = {}
+        for t in db.query("SELECT book_id, tag FROM book_tags ORDER BY tag"):
+            tags.setdefault(t["book_id"], []).append(t["tag"])
         for row in rows:
             row["favourite"] = bool(row["favourite"])
             row["kinds"] = sorted((row["kinds"] or "").split(","))
+            row["tags"] = tags.get(row["id"], [])
         return jsonify(rows)
 
     @app.get("/api/books/<book_id>")
@@ -202,6 +208,8 @@ def create_app(config: Config) -> Flask:
             except (HTTPException, OSError):
                 pass
             i["searchable"] = i["chars"] is not None and i["pages"] and i["chars"] >= i["pages"] * 60
+        row["tags"] = [r["tag"] for r in db.query(
+            "SELECT tag FROM book_tags WHERE book_id = ? ORDER BY tag", book_id)]
         row["collections"] = [r["collection_id"] for r in db.query(
             "SELECT cb.collection_id FROM collection_books cb JOIN collections c ON c.id = cb.collection_id "
             "WHERE cb.book_id = ? AND c.user_id = ?", book_id, g.user["id"])]
@@ -226,6 +234,35 @@ def create_app(config: Config) -> Flask:
         db.execute("UPDATE books SET title = ?, author = ? WHERE id = ?", title, author, book_id)
         log.info("%s renamed book %s to '%s' / '%s'", g.user["username"], book_id, title, author)
         return jsonify(title=title, author=author)
+
+    def clean_tags(values) -> list[str]:
+        if not isinstance(values, list):
+            abort(400, "Une liste d’étiquettes est attendue")
+        found: list[str] = []
+        for value in values:
+            tag = re.sub(r"\s+", " ", str(value)).strip().lower()[:40]
+            if tag and tag not in found:
+                found.append(tag)
+        return found[:30]
+
+    @app.get("/api/tags")
+    @logged_in()
+    def tags():
+        """Every tag in use, the most used first, to suggest while typing."""
+        return jsonify(db.query(
+            "SELECT tag, count(*) AS count FROM book_tags GROUP BY tag ORDER BY count DESC, tag"))
+
+    @app.put("/api/books/<book_id>/tags")
+    @logged_in()
+    def set_tags(book_id):
+        """Replace a book's tags. Shared by everyone, kept across rescans."""
+        if not db.one("SELECT 1 FROM books WHERE id = ?", book_id):
+            abort(404, "Livre introuvable")
+        wanted = clean_tags(body().get("tags"))
+        with db.connect() as conn:
+            conn.execute("DELETE FROM book_tags WHERE book_id = ?", (book_id,))
+            conn.executemany("INSERT INTO book_tags VALUES (?,?)", [(book_id, t) for t in wanted])
+        return jsonify(tags=sorted(wanted))
 
     bad_covers: set[Path] = set()  # files that cannot be turned into a picture
     warm_lock = threading.Lock()
@@ -394,10 +431,34 @@ def create_app(config: Config) -> Flask:
         except (ValueError, OSError) as error:
             log.error("Cannot prepare '%s': %s", item["path"], error)
             abort(503, "Impossible de préparer ce livre")
+        mimetype = {"epub": "application/epub+zip", "pdf": "application/pdf", "pages": "application/pdf"}.get(
+            item["kind"]) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         return send_file(
-            path, mimetype="application/epub+zip" if item["kind"] == "epub" else "application/pdf",
+            path, mimetype=mimetype,
             conditional=True, as_attachment="download" in request.args, download_name=path.name,
         )
+
+    @app.get("/api/items/<item_id>/check")
+    @logged_in()
+    def check_item(item_id):
+        """Is the file itself readable? Tells a damaged file from a failed download."""
+        item, path = find_item(item_id)
+        result = {"path": item["path"], "kind": item["kind"], "ok": True, "error": None}
+        try:
+            path = document_file(config, item, path)
+            result["size"] = path.stat().st_size
+            if item["kind"] in ("pdf", "pages"):
+                result["pages"] = pdfs.page_count(path)
+            elif item["kind"] == "epub":
+                with zipfile.ZipFile(path) as book:
+                    bad = book.testzip()
+                    if bad:
+                        raise ValueError(f"fichier abîmé dans l’EPUB : {bad}")
+        except Exception as error:  # a damaged file can raise nearly anything
+            result["ok"] = False
+            result["error"] = str(error) or error.__class__.__name__
+            log.warning("Unreadable file '%s': %s", item["path"], result["error"])
+        return jsonify(result)
 
     @app.get("/api/items/<item_id>/pages/<int:page>/text")
     @logged_in()

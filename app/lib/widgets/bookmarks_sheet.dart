@@ -58,10 +58,10 @@ Future<void> showBookmarksSheet(BuildContext context, BookmarkStore store,
             children: [
               ListTile(
                 leading: const Icon(Icons.bookmark_add_outlined),
-                title: Text('Ajouter un signet page $currentPage'),
+                title: Text('Ajouter un marque-page page $currentPage'),
                 onTap: () async {
                   final made = await askBookmark(sheet,
-                      title: 'Page $currentPage', heading: 'Nouveau signet');
+                      title: 'Page $currentPage', heading: 'Nouveau marque-page');
                   if (made == null) return;
                   await store.add(itemId, currentPage, made.title, made.note);
                   onChanged();
@@ -71,7 +71,7 @@ Future<void> showBookmarksSheet(BuildContext context, BookmarkStore store,
               if (marks.isEmpty)
                 const Padding(
                     padding: EdgeInsets.all(16),
-                    child: Text('Aucun signet dans ce livre.')),
+                    child: Text('Aucun marque-page dans ce livre.')),
               for (final m in marks)
                 ListTile(
                   leading: const Icon(Icons.bookmark, color: Colors.redAccent),
@@ -93,7 +93,7 @@ Future<void> showBookmarksSheet(BuildContext context, BookmarkStore store,
                           final changed = await askBookmark(sheet,
                               title: m.title,
                               note: m.note,
-                              heading: 'Modifier le signet');
+                              heading: 'Modifier le marque-page');
                           if (changed == null || m.id == null) return;
                           await store.edit(
                               itemId, m.id!, changed.title, changed.note);

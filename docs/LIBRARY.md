@@ -11,6 +11,7 @@ files are never touched.
 | --- | --- |
 | A `.pdf` or `.epub` file | One book. `author-Title` and `Author - Title` names are split into both fields; `-WeLib.org_` tails are dropped |
 | Folder holding one PDF (and maybe a cover picture) | One book |
+| Folder with MP4 / M4V / MOV / WebM videos and no PDF | One book, shown as a playlist (subfolders are sections); the place in each video is remembered. Pictures in it are viewable too |
 | Folder of 3 or more pictures and no PDF | One book of photographed pages, assembled into a PDF the first time it is opened |
 | Folder holding 2 or more PDFs, or other book folders | A collection: each child is a book. A top-level one names the category |
 | `Tome 1`, `Vol 2`, `Partie 3` sub-folders | Parts of the book above |
@@ -55,4 +56,19 @@ you can paste a recipe into Mealie or any other app.
 | --- | --- |
 | PDF | In the app |
 | JPG / PNG / WebP photos in a folder | In the app, as a PDF |
+| MP4 / M4V / MOV / WebM videos | Played in the app, streamed (not kept offline). MKV and AVI are not read: browsers cannot play them |
 | EPUB | In the app as plain text, chapter by chapter (pictures and layout are left out). Searchable, and the text can be copied |
+
+## Tags and names
+
+The pen next to the heart edits a book. Anyone can add **tags** (`glace`,
+`chocolat`): the dialog suggests the ones already used, and the library can be
+filtered by tag. Tags are shared by all users and survive a rescan. Only an
+admin can rename a book.
+
+## A PDF that will not open
+
+The app tries three ways of loading it, then asks the server whether the file
+can be read and shows the file path. To list every damaged file at once:
+
+    docker exec cookshelf cookshelf check

@@ -70,6 +70,34 @@ def serve(config: Config, host: str, port: int) -> None:
     run(app, host=host, port=port, threads=16, connection_limit=1000)
 
 
+def check_library(config: Config) -> None:
+    """Try to open each PDF and EPUB. Prints the ones that cannot be read."""
+    import zipfile
+
+    from . import pdfs
+    from .scanner import kind_of
+
+    bad = total = 0
+    for folder, _, names in os.walk(config.library):
+        for name in sorted(names):
+            kind = kind_of(name)
+            if kind not in ("pdf", "epub"):
+                continue
+            path = Path(folder) / name
+            total += 1
+            try:
+                if kind == "pdf":
+                    pdfs.page_count(path)
+                else:
+                    with zipfile.ZipFile(path) as book:
+                        if book.testzip():
+                            raise ValueError("damaged archive")
+            except Exception as error:  # noqa: BLE001 - any failure means unreadable
+                bad += 1
+                print(f"UNREADABLE  {path.relative_to(config.library)}  ({error or error.__class__.__name__})")
+    print(f"{total} files checked, {bad} unreadable")
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(prog="cookshelf")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -80,6 +108,7 @@ def main(argv=None) -> None:
     user.add_argument("name")
     user.add_argument("--admin", action="store_true")
     commands.add_parser("scan", help="re-index the library")
+    commands.add_parser("check", help="open every PDF and EPUB, and list the damaged ones")
     preview = commands.add_parser("preview", help="show books found in a `tree` listing")
     preview.add_argument("listing")
     args = parser.parse_args(argv)
@@ -102,6 +131,8 @@ def main(argv=None) -> None:
         except ValueError as error:
             sys.exit(str(error))
         print("Saved")
+    elif args.command == "check":
+        check_library(config)
     elif args.command == "scan":
         try:
             print(f"Found {rescan(config, Database(config.data / 'cookshelf.db'))} books")

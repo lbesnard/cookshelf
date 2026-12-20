@@ -33,8 +33,8 @@ def test_saved_web_pages_are_ignored():
     assert books(paths) == {}
 
 
-def test_videos_and_audio_are_not_books():
-    assert books(["Chef/live/a.mp4", "Chef/live/a.mp3"]) == {}
+def test_audio_is_not_a_book():
+    assert books(["Chef/live/a.mp3", "Chef/live/a.wav"]) == {}
 
 
 def test_folder_of_book_folders_is_a_collection():
@@ -73,3 +73,18 @@ def test_names_from_real_files():
 def test_preview_reads_tree_output():
     listing = "wiki\n├── a\n│   └── b.pdf\n└── c.pdf\n"
     assert parse_tree_listing(listing) == ["a/b.pdf", "c.pdf"]
+
+
+def test_folder_of_videos_is_one_playlist():
+    books = scan_paths([
+        "Conticini live/Cookies.mp4", "Conticini live/Brioche.mp4",
+        "Conticini live/Saison 2/Tarte.mp4", "Conticini live/cover.jpg",
+    ])
+    assert len(books) == 1
+    assert [i.kind for i in books[0].items].count("video") == 3
+    assert books[0].title == "Conticini live"
+
+
+def test_videos_next_to_a_pdf_stay_with_the_book():
+    books = scan_paths(["Gateau/Gateau.pdf", "Gateau/demo.mp4"])
+    assert [i.kind for i in books[0].items] == ["video", "pdf"] or {i.kind for i in books[0].items} == {"pdf", "video"}
