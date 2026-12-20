@@ -114,6 +114,31 @@ MIGRATIONS = [
     );
     CREATE INDEX book_tags_tag ON book_tags (tag);
     """,
+    # Text corrected by hand (OCR is never perfect). Kept apart from `page_text`,
+    # which is rebuilt whenever a file is indexed again; no foreign key, so it
+    # also survives a rescan.
+    """
+    CREATE TABLE page_edits (
+        item_id TEXT NOT NULL,
+        page INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (item_id, page)
+    );
+    """,
+    # Boxes drawn on a page and read by OCR, with the text found. Shared, and
+    # no foreign key, like the other things added by hand.
+    """
+    CREATE TABLE page_zones (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id TEXT NOT NULL,
+        page INTEGER NOT NULL,
+        x0 REAL NOT NULL, y0 REAL NOT NULL, x1 REAL NOT NULL, y1 REAL NOT NULL,
+        text TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX page_zones_item ON page_zones (item_id);
+    """,
 ]
 
 

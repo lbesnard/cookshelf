@@ -279,6 +279,28 @@ class Collection {
       );
 }
 
+/// A box drawn on a page and read by OCR. `box` is left, top, right, bottom,
+/// as fractions of the page.
+class Zone {
+  Zone(
+      {required this.id,
+      required this.page,
+      required this.box,
+      required this.text});
+
+  final int id;
+  final int page;
+  final List<double> box;
+  String text;
+
+  factory Zone.fromJson(Map<String, dynamic> json) => Zone(
+        id: json['id'] as int,
+        page: json['page'] as int,
+        box: [for (final v in json['box'] as List) (v as num).toDouble()],
+        text: json['text'] as String? ?? '',
+      );
+}
+
 /// A page that matched a search.
 class SearchHit {
   SearchHit({

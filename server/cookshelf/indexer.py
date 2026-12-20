@@ -137,6 +137,9 @@ class Indexer:
         log.info("%s done for '%s' in %.1f s", mode, item["path"], time.monotonic() - started)
 
     def _store(self, item_id, texts: dict[int, str]) -> None:
+        # Corrections made by hand win over whatever was just read.
+        texts = {**texts, **{r["page"]: r["text"] for r in self.db.query(
+            "SELECT page, text FROM page_edits WHERE item_id = ?", item_id)}}
         with self.db.connect() as conn:
             conn.execute("DELETE FROM page_text WHERE item_id = ?", (item_id,))
             conn.executemany(
@@ -173,10 +176,38 @@ class Indexer:
         chars = sum(len(t) for t in existing.values())
         self.db.execute("INSERT OR REPLACE INTO indexed VALUES (?,?,?,?,1)", item["id"], mtime, count, chars)
 
+    def region_text(self, item_id: str, number: int, box: tuple[float, float, float, float]) -> dict:
+        """OCR of a part of a page. `box` is x0, y0, x1, y1 as fractions of the page."""
+        item, path = find_item(self.config, self.db, item_id)
+        if not ocr.available():
+            return {"text": "", "ocr_available": False}
+        x0, y0, x1, y1 = (min(max(v, 0.0), 1.0) for v in box)
+        x0, x1 = sorted((x0, x1))
+        y0, y1 = sorted((y0, y1))
+        picture = pdfs.render_page(document_file(self.config, item, path), number, scale=3.5)
+        width, height = picture.size
+        area = (int(x0 * width), int(y0 * height), int(x1 * width), int(y1 * height))
+        if area[2] - area[0] < 20 or area[3] - area[1] < 20:
+            raise ValueError("Zone trop petite")
+        # A chosen block is one column of text: tell Tesseract so.
+        return {"text": pdfs.clean_text(ocr.read(picture.crop(area), psm=6)), "ocr_available": True}
+
+    def save_edit(self, item_id: str, number: int, text: str) -> None:
+        """Keep a corrected text for a page, and search it from now on."""
+        with self.db.connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO page_edits VALUES (?,?,?,?)",
+                         (item_id, number, text, int(time.time())))
+            conn.execute("DELETE FROM page_text WHERE item_id = ? AND page = ?", (item_id, number))
+            if text.strip():
+                conn.execute("INSERT INTO page_text (item_id, page, text) VALUES (?,?,?)", (item_id, number, text))
+
     # ── one page, for copying a recipe ──────────────────────────────────────
     def page_text(self, item_id: str, number: int, read_now: bool) -> dict:
         """Text of one page. With `read_now`, a page without text is OCR'd on the spot."""
         item, path = find_item(self.config, self.db, item_id)
+        edit = self.db.one("SELECT text FROM page_edits WHERE item_id = ? AND page = ?", item_id, number)
+        if edit:
+            return {"text": edit["text"], "source": "edited"}
         row = self.db.one("SELECT text FROM page_text WHERE item_id = ? AND page = ?", item_id, number)
         if row and len(row["text"]) >= ocr.ENOUGH_TEXT:
             return {"text": row["text"], "source": "text"}

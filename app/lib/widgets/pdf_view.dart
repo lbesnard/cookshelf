@@ -34,6 +34,12 @@ class PdfView extends StatefulWidget {
     this.onFullscreen,
     this.bookmarked = false,
     this.onBookmark,
+    this.onText,
+    this.onRegion,
+    this.zones = const [],
+    this.showZones = true,
+    this.onZoneTap,
+    this.onToggleZones,
     this.onCopy,
     this.onPreviousFile,
     this.onNextFile,
@@ -57,6 +63,16 @@ class PdfView extends StatefulWidget {
   /// Whether the page on screen is bookmarked, and the buttons that act on it.
   final bool bookmarked;
   final VoidCallback? onBookmark;
+  final VoidCallback? onText;
+
+  /// A box drawn on a page, as fractions of the page: left, top, right, bottom.
+  final void Function(int page, List<double> box)? onRegion;
+
+  /// Boxes already read, drawn over the pages when `showZones`; a tap opens one.
+  final List<Zone> zones;
+  final bool showZones;
+  final void Function(Zone zone)? onZoneTap;
+  final VoidCallback? onToggleZones;
   final VoidCallback? onCopy;
 
   /// Used when turning past the first or last page of a book with several files.
@@ -72,6 +88,12 @@ class PdfViewState extends State<PdfView> {
 
   // Loading a PDF can fail on the way (a dropped connection, a proxy) while the
   // file is fine. 0 streams it, 1 asks for ranges, 2 downloads it whole first.
+  // Drawing a box on the page to read it by OCR.
+  bool _selecting = false;
+  Offset? _dragFrom; // where the finger or mouse went down, on screen
+  Offset? _dragTo;
+  (int, List<double>)? _pendingBox; // drawn, waiting for the user to confirm
+
   int _mode = 0;
   int _handledMode = -1;
   Uint8List? _bytes;
@@ -383,6 +405,125 @@ class PdfViewState extends State<PdfView> {
   }
 
   // ── building ────────────────────────────────────────────────────────────
+  void _finishBox(Offset from, Offset to) {
+    final a = _pdf.globalToDocument(from);
+    final b = _pdf.globalToDocument(to);
+    void again() => setState(() => _dragFrom = _dragTo = null);
+    if (a == null || b == null) return again();
+    final layouts = _pdf.layout.pageLayouts;
+    final index = layouts.indexWhere((r) => r.contains(a));
+    if (index < 0) return again();
+    final page = layouts[index];
+    double across(double v, double start, double size) =>
+        ((v - start) / size).clamp(0.0, 1.0);
+    final box = [
+      across(min(a.dx, b.dx), page.left, page.width),
+      across(min(a.dy, b.dy), page.top, page.height),
+      across(max(a.dx, b.dx), page.left, page.width),
+      across(max(a.dy, b.dy), page.top, page.height),
+    ];
+    if (box[2] - box[0] < 0.02 || box[3] - box[1] < 0.01) return again();
+    // Ask first: the box stays on screen with "Lire" and "Annuler".
+    setState(() {
+      _selecting = true;
+      _dragFrom = from;
+      _dragTo = to;
+      _pendingBox = (index + 1, box);
+    });
+  }
+
+  void _confirmBox() {
+    final pending = _pendingBox;
+    setState(() {
+      _selecting = false;
+      _dragFrom = _dragTo = null;
+      _pendingBox = null;
+    });
+    if (pending != null) widget.onRegion?.call(pending.$1, pending.$2);
+  }
+
+  void _cancelBox() => setState(() {
+        _selecting = false;
+        _dragFrom = _dragTo = null;
+        _pendingBox = null;
+      });
+
+  Widget _boxLayer() {
+    final from = _dragFrom;
+    final to = _dragTo;
+    return Positioned.fill(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanStart: (d) => setState(() {
+          _pendingBox = null;
+          _dragFrom = d.globalPosition;
+          _dragTo = d.globalPosition;
+        }),
+        onPanUpdate: (d) => setState(() => _dragTo = d.globalPosition),
+        onPanEnd: (_) {
+          if (_dragFrom != null && _dragTo != null) {
+            _finishBox(_dragFrom!, _dragTo!);
+          }
+        },
+        child: Stack(
+          children: [
+            if (from != null && to != null)
+              CustomPaint(
+                size: Size.infinite,
+                painter: _BoxPainter(
+                  (context.findRenderObject() as RenderBox?)
+                          ?.globalToLocal(from) ??
+                      from,
+                  (context.findRenderObject() as RenderBox?)
+                          ?.globalToLocal(to) ??
+                      to,
+                  Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            Align(
+              alignment: Alignment.topCenter,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Material(
+                  color: Theme.of(context).colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(20),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(_pendingBox == null
+                            ? 'Tracez un cadre sur le texte à lire'
+                            : 'Lire le texte de ce cadre ?'),
+                        const SizedBox(width: 8),
+                        if (_pendingBox != null) ...[
+                          FilledButton(
+                              onPressed: _confirmBox,
+                              child: const Text('Lire')),
+                          const SizedBox(width: 4),
+                        ],
+                        InkWell(
+                          onTap: _cancelBox,
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: _pendingBox == null
+                                ? const Icon(Icons.close, size: 18)
+                                : const Text('Annuler'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _viewer() {
     final params = PdfViewerParams(
       pageAnchor: PdfPageAnchor.all,
@@ -391,6 +532,32 @@ class PdfViewState extends State<PdfView> {
       // The wheel turns pages (see _wheel) instead of scrolling.
       scrollByMouseWheel: 0,
       onViewerReady: _ready,
+      pageOverlaysBuilder: (context, pageRect, page) {
+        if (!widget.showZones) return const [];
+        final colour = Theme.of(context).colorScheme.primary;
+        return [
+          for (final zone in widget.zones)
+            if (zone.page == page.pageNumber)
+              Positioned(
+                left: zone.box[0] * pageRect.width,
+                top: zone.box[1] * pageRect.height,
+                width: (zone.box[2] - zone.box[0]) * pageRect.width,
+                height: (zone.box[3] - zone.box[1]) * pageRect.height,
+                child: PdfOverlayInteractionRegion(
+                  onTap: (_) {
+                    widget.onZoneTap?.call(zone);
+                    return true;
+                  },
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colour.withValues(alpha: 0.14),
+                      border: Border.all(color: colour, width: 1.5),
+                    ),
+                  ),
+                ),
+              ),
+        ];
+      },
       onViewSizeChanged: _resized,
       onPageChanged: _pageChanged,
       // This widget handles the keyboard.
@@ -678,6 +845,31 @@ class PdfViewState extends State<PdfView> {
               icon: Icon(
                   widget.bookmarked ? Icons.bookmark : Icons.bookmark_border),
             ),
+          if (widget.onToggleZones != null && widget.zones.isNotEmpty)
+            IconButton(
+              tooltip: widget.showZones
+                  ? 'Masquer les cadres lus (${widget.zones.length})'
+                  : 'Afficher les cadres lus (${widget.zones.length})',
+              onPressed: widget.onToggleZones,
+              icon: Icon(widget.showZones
+                  ? Icons.visibility_outlined
+                  : Icons.visibility_off_outlined),
+            ),
+          if (widget.onRegion != null)
+            IconButton(
+              tooltip: 'Lire une zone par OCR (tracer un cadre)',
+              onPressed: () => setState(() => _selecting = !_selecting),
+              icon: Icon(Icons.crop_free,
+                  color: _selecting
+                      ? Theme.of(context).colorScheme.primary
+                      : null),
+            ),
+          if (widget.onText != null)
+            IconButton(
+              tooltip: 'Voir le texte de la page (OCR)',
+              onPressed: widget.onText,
+              icon: const Icon(Icons.subject),
+            ),
           if (widget.onCopy != null)
             IconButton(
               tooltip: 'Copier le texte de la page',
@@ -706,7 +898,8 @@ class PdfViewState extends State<PdfView> {
       child: Stack(
         children: [
           Positioned.fill(child: _viewer()),
-          if (_pages > 5)
+          if (_selecting) _boxLayer(),
+          if (_pages > 5 && !_selecting)
             Positioned(
               top: 8,
               bottom: 64,
@@ -734,4 +927,28 @@ class PdfViewState extends State<PdfView> {
       ),
     );
   }
+}
+
+class _BoxPainter extends CustomPainter {
+  _BoxPainter(this.from, this.to, this.color);
+
+  final Offset from;
+  final Offset to;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Rect.fromPoints(from, to);
+    canvas.drawRect(rect, Paint()..color = color.withValues(alpha: 0.15));
+    canvas.drawRect(
+        rect,
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2);
+  }
+
+  @override
+  bool shouldRepaint(_BoxPainter old) =>
+      old.from != from || old.to != to || old.color != color;
 }

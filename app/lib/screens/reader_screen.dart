@@ -99,6 +99,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _applyKeepAwake();
     final item = _item;
     if (item != null) _marks.refresh(item.id).then((_) => _redraw());
+    _loadZones();
   }
 
   @override
@@ -175,8 +176,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _tryOnline = false;
       _pdf = GlobalKey<PdfViewState>();
       _epub = GlobalKey<EpubViewState>();
+      _zones = [];
     });
     _marks.refresh(_documents[index].id).then((_) => _redraw());
+    _loadZones();
   }
 
   void _shown(int page, int pages) {
@@ -227,7 +230,192 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   // ── copying a recipe ────────────────────────────────────────────────────
-  Future<void> _copyText() async {
+  /// Copies the page text at once, without showing it.
+  Future<void> _copyNow() async {
+    final item = _item;
+    if (item == null) return;
+    final text = item.isEpub ? _epub.currentState?.text : await _pageText(item);
+    if (text == null || !mounted) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) {
+      showMessage(
+          context, 'Copié. Collez-le dans Mealie ou une autre application.');
+    }
+  }
+
+  // ── boxes read by OCR ───────────────────────────────────────────────────
+  List<Zone> _zones = [];
+  late bool _showZones = widget.api.prefs.getBool('show_zones') ?? true;
+
+  Future<void> _loadZones() async {
+    final item = _item;
+    if (item == null || !item.isDocument || item.isEpub) return;
+    if (widget.api.offlineMode || widget.serverUnreachable) return;
+    try {
+      final list =
+          await widget.api.call('GET', '/items/${item.id}/zones') as List;
+      if (mounted) {
+        setState(() => _zones = [
+              for (final z in list) Zone.fromJson(z as Map<String, dynamic>)
+            ]);
+      }
+    } catch (_) {
+      // Boxes are a bonus: the book reads fine without them.
+    }
+  }
+
+  void _toggleZones() {
+    setState(() => _showZones = !_showZones);
+    widget.api.prefs.setBool('show_zones', _showZones);
+  }
+
+  /// OCR of a box the user drew on the page: the box is kept and shown.
+  Future<void> _readRegion(int page, List<double> box) async {
+    final item = _item;
+    if (item == null) return;
+    if (widget.api.offlineMode || widget.serverUnreachable) {
+      showMessage(context, 'L’OCR demande le serveur.');
+      return;
+    }
+    showMessage(context, 'Lecture du cadre…');
+    try {
+      final reply = await widget.api.call(
+          'POST',
+          '/items/${item.id}/pages/$page/zones',
+          {'box': box},
+          const Duration(minutes: 3)) as Map<String, dynamic>;
+      final zone = Zone.fromJson(reply);
+      if (!mounted) return;
+      setState(() {
+        _zones = [..._zones, zone];
+        _showZones = true;
+      });
+      await _showZone(zone);
+    } catch (e) {
+      if (mounted) showMessage(context, '$e');
+    }
+  }
+
+  /// The text of one box: copy it, correct it, or delete the box.
+  Future<void> _showZone(Zone zone) async {
+    var editing = false;
+    final box = TextEditingController(text: zone.text);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheet) => StatefulBuilder(
+        builder: (context, setSheet) => SafeArea(
+          child: DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.6,
+            maxChildSize: 0.95,
+            builder: (_, scroll) => Column(
+              children: [
+                ListTile(
+                  title: Text('Cadre lu, page ${zone.page}'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!editing) ...[
+                        IconButton(
+                          tooltip: 'Corriger le texte',
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () => setSheet(() => editing = true),
+                        ),
+                        IconButton(
+                          tooltip: 'Supprimer ce cadre',
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () async {
+                            try {
+                              await widget.api
+                                  .call('DELETE', '/zones/${zone.id}');
+                              if (mounted) {
+                                setState(() => _zones = _zones
+                                    .where((z) => z.id != zone.id)
+                                    .toList());
+                              }
+                              if (sheet.mounted) Navigator.pop(sheet);
+                            } catch (e) {
+                              if (mounted) showMessage(this.context, '$e');
+                            }
+                          },
+                        ),
+                        FilledButton.icon(
+                          icon: const Icon(Icons.copy),
+                          label: const Text('Copier'),
+                          onPressed: () async {
+                            await Clipboard.setData(
+                                ClipboardData(text: zone.text));
+                            if (sheet.mounted) {
+                              Navigator.pop(sheet);
+                              showMessage(this.context,
+                                  'Copié. Collez-le dans Mealie ou une autre application.');
+                            }
+                          },
+                        ),
+                      ] else ...[
+                        TextButton(
+                          onPressed: () => setSheet(() {
+                            box.text = zone.text;
+                            editing = false;
+                          }),
+                          child: const Text('Annuler'),
+                        ),
+                        FilledButton(
+                          onPressed: () async {
+                            try {
+                              final reply = await widget.api.call(
+                                  'PUT',
+                                  '/zones/${zone.id}',
+                                  {'text': box.text}) as Map;
+                              setSheet(() {
+                                zone.text = reply['text'] as String;
+                                editing = false;
+                              });
+                            } catch (e) {
+                              if (mounted) showMessage(this.context, '$e');
+                            }
+                          },
+                          child: const Text('Enregistrer'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: editing
+                      ? Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: TextField(
+                            controller: box,
+                            autofocus: true,
+                            expands: true,
+                            maxLines: null,
+                            minLines: null,
+                            textAlignVertical: TextAlignVertical.top,
+                            decoration: const InputDecoration(
+                                border: OutlineInputBorder()),
+                          ),
+                        )
+                      : SingleChildScrollView(
+                          controller: scroll,
+                          padding: const EdgeInsets.all(16),
+                          child: SelectableText(zone.text.isEmpty
+                              ? 'Aucun texte reconnu dans ce cadre.'
+                              : zone.text),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    box.dispose();
+  }
+
+  /// Shows the page text (read by OCR if the page is a picture), with a copy button.
+  Future<void> _showText() async {
     final item = _item;
     if (item == null) return;
     String? text;
@@ -237,45 +425,108 @@ class _ReaderScreenState extends State<ReaderScreen> {
       text = await _pageText(item);
     }
     if (text == null || !mounted) return;
+    final editable = !item.isEpub;
+    final page = _page;
+    var shown = text;
+    var editing = false;
+    final box = TextEditingController();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (sheet) => SafeArea(
-        child: DraggableScrollableSheet(
-          expand: false,
-          initialChildSize: 0.8,
-          maxChildSize: 0.95,
-          builder: (_, scroll) => Column(
-            children: [
-              ListTile(
-                title: Text('Texte de la page $_page'),
-                trailing: FilledButton.icon(
-                  icon: const Icon(Icons.copy),
-                  label: const Text('Copier'),
-                  onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: text!));
-                    if (sheet.mounted) {
-                      Navigator.pop(sheet);
-                      showMessage(context,
-                          'Copié. Collez-le dans Mealie ou une autre application.');
-                    }
-                  },
+      builder: (sheet) => StatefulBuilder(
+        builder: (context, setSheet) => SafeArea(
+          child: DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.8,
+            maxChildSize: 0.95,
+            builder: (_, scroll) => Column(
+              children: [
+                ListTile(
+                  title: Text('Texte de la page $page'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (editable && !editing)
+                        IconButton(
+                          tooltip: 'Corriger le texte',
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () {
+                            box.text = shown;
+                            setSheet(() => editing = true);
+                          },
+                        ),
+                      if (editing) ...[
+                        TextButton(
+                          onPressed: () => setSheet(() => editing = false),
+                          child: const Text('Annuler'),
+                        ),
+                        FilledButton(
+                          onPressed: () async {
+                            try {
+                              final reply = await widget.api.call(
+                                  'PUT',
+                                  '/items/${item.id}/pages/$page/text',
+                                  {'text': box.text}) as Map;
+                              setSheet(() {
+                                shown = reply['text'] as String;
+                                editing = false;
+                              });
+                              if (mounted) {
+                                showMessage(this.context,
+                                    'Texte enregistré. La recherche l’utilise.');
+                              }
+                            } catch (e) {
+                              if (mounted) showMessage(this.context, '$e');
+                            }
+                          },
+                          child: const Text('Enregistrer'),
+                        ),
+                      ] else
+                        FilledButton.icon(
+                          icon: const Icon(Icons.copy),
+                          label: const Text('Copier'),
+                          onPressed: () async {
+                            await Clipboard.setData(ClipboardData(text: shown));
+                            if (sheet.mounted) {
+                              Navigator.pop(sheet);
+                              showMessage(this.context,
+                                  'Copié. Collez-le dans Mealie ou une autre application.');
+                            }
+                          },
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-              Expanded(
-                child: SingleChildScrollView(
-                  controller: scroll,
-                  padding: const EdgeInsets.all(16),
-                  child: SelectableText(text!.isEmpty
-                      ? 'Aucun texte trouvé sur cette page.'
-                      : text),
+                Expanded(
+                  child: editing
+                      ? Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: TextField(
+                            controller: box,
+                            autofocus: true,
+                            expands: true,
+                            maxLines: null,
+                            minLines: null,
+                            textAlignVertical: TextAlignVertical.top,
+                            decoration: const InputDecoration(
+                                border: OutlineInputBorder()),
+                          ),
+                        )
+                      : SingleChildScrollView(
+                          controller: scroll,
+                          padding: const EdgeInsets.all(16),
+                          child: SelectableText(shown.isEmpty
+                              ? 'Aucun texte trouvé sur cette page.'
+                              : shown),
+                        ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
+    box.dispose();
   }
 
   /// The text of the current page; reads it with OCR if the page is a picture
@@ -507,7 +758,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
             onFullscreen: _toggleFullscreen,
             bookmarked: _marks.on(item.id, _page) != null,
             onBookmark: _bookmarkHere,
-            onCopy: _copyText,
+            onText: _showText,
+            onRegion: _readRegion,
+            zones: _zones,
+            showZones: _showZones,
+            onZoneTap: _showZone,
+            onToggleZones: _toggleZones,
+            onCopy: _copyNow,
             onPreviousFile: _index > 0 ? () => _chooseFile(_index - 1) : null,
             onNextFile: _index < _documents.length - 1
                 ? () => _chooseFile(_index + 1)
@@ -548,9 +805,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     onPressed: _bookmarkHere,
                   ),
                   IconButton(
+                    tooltip: 'Voir le texte de la page',
+                    icon: const Icon(Icons.subject),
+                    onPressed: _showText,
+                  ),
+                  IconButton(
                     tooltip: 'Copier le texte de la page',
                     icon: const Icon(Icons.copy_all_outlined),
-                    onPressed: _copyText,
+                    onPressed: _copyNow,
                   ),
                 ],
                 IconButton(

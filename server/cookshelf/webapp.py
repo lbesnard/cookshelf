@@ -471,6 +471,89 @@ def create_app(config: Config) -> Flask:
             log.error("Cannot read page %d of %s: %s", page, item_id, error)
             abort(500, "Impossible de lire cette page")
 
+    @app.get("/api/items/<item_id>/pages/<int:page>/region")
+    @logged_in()
+    def region_text(item_id, page):
+        """OCR of a box drawn on a page: ?box=x0,y0,x1,y1 as fractions of the page."""
+        find_item(item_id)
+        try:
+            box = tuple(float(v) for v in request.args.get("box", "").split(","))
+            if len(box) != 4:
+                raise ValueError
+        except ValueError:
+            abort(400, "Zone invalide")
+        try:
+            reply = indexer.region_text(item_id, page, box)
+        except ValueError as error:
+            abort(400, str(error))
+        except (OSError, RuntimeError, IndexError) as error:
+            log.error("Cannot read a region of page %d of %s: %s", page, item_id, error)
+            abort(500, "Impossible de lire cette zone")
+        if not reply["ocr_available"]:
+            abort(501, "L’OCR n’est pas installé sur le serveur")
+        return jsonify(text=reply["text"])
+
+    def zone_json(row) -> dict:
+        return {"id": row["id"], "page": row["page"], "text": row["text"],
+                "box": [row["x0"], row["y0"], row["x1"], row["y1"]]}
+
+    @app.get("/api/items/<item_id>/zones")
+    @logged_in()
+    def zones(item_id):
+        """Every box drawn on this file, to show over the pages."""
+        find_item(item_id)
+        return jsonify([zone_json(r) for r in db.query(
+            "SELECT * FROM page_zones WHERE item_id = ? ORDER BY page, id", item_id)])
+
+    @app.post("/api/items/<item_id>/pages/<int:page>/zones")
+    @logged_in()
+    def add_zone(item_id, page):
+        """Read a box drawn on a page by OCR, and keep both the box and its text."""
+        find_item(item_id)
+        try:
+            box = [float(v) for v in body().get("box", [])]
+            if len(box) != 4:
+                raise ValueError
+        except (TypeError, ValueError):
+            abort(400, "Zone invalide")
+        try:
+            reply = indexer.region_text(item_id, page, tuple(box))
+        except ValueError as error:
+            abort(400, str(error))
+        except (OSError, RuntimeError, IndexError) as error:
+            log.error("Cannot read a region of page %d of %s: %s", page, item_id, error)
+            abort(500, "Impossible de lire cette zone")
+        if not reply["ocr_available"]:
+            abort(501, "L’OCR n’est pas installé sur le serveur")
+        x0, y0, x1, y1 = (min(max(v, 0.0), 1.0) for v in box)
+        zone_id = db.execute(
+            "INSERT INTO page_zones (item_id, page, x0, y0, x1, y1, text, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            item_id, page, min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1), reply["text"], int(time.time()))
+        return jsonify(zone_json(db.one("SELECT * FROM page_zones WHERE id = ?", zone_id)))
+
+    @app.route("/api/zones/<int:zone_id>", methods=["PUT", "DELETE"])
+    @logged_in()
+    def change_zone(zone_id):
+        if not db.one("SELECT 1 FROM page_zones WHERE id = ?", zone_id):
+            abort(404, "Zone introuvable")
+        if request.method == "DELETE":
+            db.execute("DELETE FROM page_zones WHERE id = ?", zone_id)
+            return jsonify(ok=True)
+        db.execute("UPDATE page_zones SET text = ? WHERE id = ?", str(body().get("text", ""))[:100000], zone_id)
+        return jsonify(zone_json(db.one("SELECT * FROM page_zones WHERE id = ?", zone_id)))
+
+    @app.put("/api/items/<item_id>/pages/<int:page>/text")
+    @logged_in()
+    def edit_page_text(item_id, page):
+        """Correct the text of a page (OCR mistakes). Searched and copied from then on."""
+        item, _ = find_item(item_id)
+        if item["kind"] == "epub":
+            abort(400, "Le texte d’un EPUB ne se modifie pas")
+        text = str(body().get("text", ""))[:100000]
+        indexer.save_edit(item_id, page, text)
+        log.info("%s corrected the text of %s page %d", g.user["username"], item_id, page)
+        return jsonify(text=text, source="edited")
+
     @app.put("/api/items/<item_id>/progress")
     @logged_in()
     def save_progress(item_id):
