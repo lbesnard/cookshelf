@@ -16,11 +16,11 @@ def available() -> bool:
     return shutil.which("tesseract") is not None
 
 
-def read(picture: Image.Image) -> str:
+def read(picture: Image.Image, psm: int = 3) -> str:
     buffer = io.BytesIO()
     picture.convert("L").save(buffer, "PNG")
     result = subprocess.run(
-        ["tesseract", "stdin", "stdout", "-l", LANGUAGES, "--psm", "3"],
+        ["tesseract", "stdin", "stdout", "-l", LANGUAGES, "--psm", str(psm)],
         input=buffer.getvalue(), capture_output=True, timeout=180, check=False,
     )
     if result.returncode != 0:

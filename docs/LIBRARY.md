@@ -72,3 +72,13 @@ The app tries three ways of loading it, then asks the server whether the file
 can be read and shows the file path. To list every damaged file at once:
 
     docker exec cookshelf cookshelf check
+
+## Reading and correcting text
+
+In a PDF or photo book the toolbar has:
+
+- **Text icon**: shows the text of the page (read by OCR if the page is a picture). The pen in that window corrects it; the correction is stored in the database, searched from then on, and kept when a file is indexed again.
+- **Copy icon**: copies the page text at once, to paste into Mealie.
+- **Frame icon**: draw a box on the page, confirm with "Lire", and only that part is read by OCR. Each box is kept and drawn over the page in a light tint. Tap a box to copy, correct or delete its text. The eye icon hides or shows the boxes.
+
+The library search box has a tick, "Chercher dans le texte des livres": when it is on, Enter searches the text of every book (including OCR and corrected text).

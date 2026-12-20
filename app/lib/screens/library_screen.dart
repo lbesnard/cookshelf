@@ -38,6 +38,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   String _query = '';
   String? _category;
   String? _tag;
+  late bool _inText = widget.api.prefs.getBool('search_text') ?? false;
   bool _loading = true;
   bool _isOffline = false;
   late bool _tree = widget.api.prefs.getBool('tree_view') ?? false;
@@ -469,7 +470,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final tags = ({for (final l in _books) ...l.tags}.toList()..sort());
     final shown = filterBooks(
       _books,
-      query: _query,
+      query: _inText ? '' : _query,
       category: _category,
       tag: _tag,
       filter: _collectionId != null && _filter == LibraryFilter.all
@@ -485,7 +486,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // Searching or filtering opens every folder, so matches are visible.
     final rows = _tree
         ? treeRows(shown, _openFolders,
-            openAll: _query.isNotEmpty || _filter != LibraryFilter.all)
+            openAll:
+                (!_inText && _query.isNotEmpty) || _filter != LibraryFilter.all)
         : const <TreeRow>[];
     return Scaffold(
       appBar: AppBar(
@@ -558,15 +560,35 @@ class _LibraryScreenState extends State<LibraryScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
             child: TextField(
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search),
-                hintText: 'Titre, auteur…',
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.search),
+                hintText: _inText
+                    ? 'Mot à chercher dans le texte des livres (Entrée)'
+                    : 'Titre, auteur, étiquette…',
+                border: const OutlineInputBorder(),
                 isDense: true,
               ),
+              textInputAction: TextInputAction.search,
               onChanged: (v) => setState(() => _query = v),
+              onSubmitted: (_) {
+                if (_inText && _query.trim().isNotEmpty) _searchInside();
+              },
             ),
           ),
+          if (!_isOffline && !widget.api.offlineMode)
+            CheckboxListTile(
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              controlAffinity: ListTileControlAffinity.leading,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+              title: const Text(
+                  'Chercher dans le texte des livres (y compris OCR)'),
+              value: _inText,
+              onChanged: (v) {
+                setState(() => _inText = v ?? false);
+                widget.api.prefs.setBool('search_text', _inText);
+              },
+            ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.all(8),

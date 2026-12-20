@@ -364,3 +364,54 @@ def test_videos_are_served_with_their_own_type(app, config):
     assert book["items"][0]["kind"] == "video"
     reply = client.get(f"/api/items/{book['items'][0]['id']}/file", headers={**headers, "Range": "bytes=0-9"})
     assert reply.status_code == 206 and reply.mimetype == "video/mp4"
+
+
+def test_corrected_text_is_searched_kept_and_survives_reindexing(app, config):
+    client, headers = login(app)
+    item = book_named(client, headers, "Desserts")["items"][0]["id"]
+    index_everything(app)
+    reply = client.put(f"/api/items/{item}/pages/1/text", headers=headers, json={"text": "Tarte au pamplemousse rose"})
+    assert reply.status_code == 200
+    page = client.get(f"/api/items/{item}/pages/1/text", headers=headers).get_json()
+    assert page == {"text": "Tarte au pamplemousse rose", "source": "edited"}
+    hits = client.get("/api/search?q=pamplemousse", headers=headers).get_json()
+    assert hits["pages"] and hits["pages"][0]["page"] == 1
+    # Indexing the file again must not bring the old text back.
+    indexer = app.extensions["cookshelf_indexer"]
+    indexer.run(item, "text")
+    again = client.get(f"/api/items/{item}/pages/1/text", headers=headers).get_json()
+    assert again["text"] == "Tarte au pamplemousse rose"
+    assert not client.get("/api/search?q=meringuee", headers=headers).get_json()["pages"]
+
+
+def test_region_ocr_checks_the_box_and_needs_ocr(app, config):
+    from cookshelf import ocr
+
+    client, headers = login(app)
+    item = book_named(client, headers, "Desserts")["items"][0]["id"]
+    assert client.get(f"/api/items/{item}/pages/1/region?box=oops", headers=headers).status_code == 400
+    reply = client.get(f"/api/items/{item}/pages/1/region?box=0.1,0.1,0.9,0.4", headers=headers)
+    assert reply.status_code == (200 if ocr.available() else 501)
+    if ocr.available():
+        assert "text" in reply.get_json()
+    tiny = client.get(f"/api/items/{item}/pages/1/region?box=0.1,0.1,0.1001,0.1001", headers=headers)
+    assert tiny.status_code in (400, 501)
+
+
+def test_zones_are_read_kept_edited_and_deleted(app, monkeypatch):
+    from cookshelf import ocr
+
+    monkeypatch.setattr(ocr, "available", lambda: True)
+    monkeypatch.setattr(ocr, "read", lambda picture, psm=3: "  Farine 200 g ")
+    client, headers = login(app)
+    item = book_named(client, headers, "Desserts")["items"][0]["id"]
+    made = client.post(f"/api/items/{item}/pages/1/zones", headers=headers,
+                       json={"box": [0.6, 0.5, 0.1, 0.2]}).get_json()
+    assert made["text"] == "Farine 200 g"
+    assert made["box"] == [0.1, 0.2, 0.6, 0.5]  # corners put in order
+    assert [z["id"] for z in client.get(f"/api/items/{item}/zones", headers=headers).get_json()] == [made["id"]]
+    edited = client.put(f"/api/zones/{made['id']}", headers=headers, json={"text": "Farine 250 g"}).get_json()
+    assert edited["text"] == "Farine 250 g"
+    client.delete(f"/api/zones/{made['id']}", headers=headers)
+    assert client.get(f"/api/items/{item}/zones", headers=headers).get_json() == []
+    assert client.post(f"/api/items/{item}/pages/1/zones", headers=headers, json={"box": [1]}).status_code == 400
