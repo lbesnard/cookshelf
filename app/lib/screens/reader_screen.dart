@@ -1,0 +1,540 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../api.dart';
+import '../bookmark_sync.dart';
+import '../downloads.dart';
+import '../file_tree.dart';
+import '../models.dart';
+import '../offline.dart';
+import '../sync_queue.dart';
+import '../widgets/bookmarks_sheet.dart';
+import '../widgets/collections_sheet.dart';
+import '../widgets/dialogs.dart';
+import '../widgets/epub_view.dart';
+import '../widgets/not_downloaded.dart';
+import '../widgets/pdf_view.dart';
+import 'files_screen.dart';
+
+/// Reads one book: its PDF, photo pages or EPUB. Remembers the page, and lets
+/// you bookmark a recipe, copy a page's text, download or favourite the book.
+class ReaderScreen extends StatefulWidget {
+  const ReaderScreen({
+    super.key,
+    required this.api,
+    required this.offline,
+    required this.downloads,
+    required this.book,
+    this.serverUnreachable = false,
+    this.startItemId,
+    this.startPage,
+  });
+
+  final Api api;
+  final Offline offline;
+  final Downloads downloads;
+  final Book book;
+
+  /// The book came from the device because the server did not answer.
+  final bool serverUnreachable;
+
+  /// Open this file, and this page of it, instead of where you left off.
+  final String? startItemId;
+  final int? startPage;
+
+  @override
+  State<ReaderScreen> createState() => _ReaderScreenState();
+}
+
+class _ReaderScreenState extends State<ReaderScreen> {
+  // New keys when the file changes, so a fresh viewer is built.
+  var _pdf = GlobalKey<PdfViewState>();
+  var _epub = GlobalKey<EpubViewState>();
+  late final BookmarkStore _marks = BookmarkStore(widget.api);
+  late final List<BookItem> _documents = widget.book.documents;
+  late int _index = _firstIndex();
+  int? _startPage;
+  int _page = 1;
+  int _pages = 1;
+  // Streaming a file that is not on the device, after "Essayer en ligne".
+  bool _tryOnline = false;
+
+  // The screen stays on while you cook. Remembered.
+  late bool _keepAwake = widget.api.prefs.getBool('keep_awake') ?? true;
+
+  int _firstIndex() {
+    final wanted = widget.startItemId;
+    if (wanted != null) {
+      final at = _documents.indexWhere((i) => i.id == wanted);
+      if (at >= 0) return at;
+    }
+    // The file read last.
+    var best = 0;
+    for (var n = 0; n < _documents.length; n++) {
+      if ((_documents[n].progress ?? 0) > (_documents[best].progress ?? 0)) {
+        best = n;
+      }
+    }
+    return best;
+  }
+
+  BookItem? get _item => _documents.isEmpty ? null : _documents[_index];
+
+  @override
+  void initState() {
+    super.initState();
+    _startPage = widget.startPage;
+    widget.downloads.addListener(_redraw);
+    _applyKeepAwake();
+    final item = _item;
+    if (item != null) _marks.refresh(item.id).then((_) => _redraw());
+  }
+
+  @override
+  void dispose() {
+    widget.downloads.removeListener(_redraw);
+    WakelockPlus.disable().catchError((_) {});
+    super.dispose();
+  }
+
+  void _redraw() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _applyKeepAwake() async {
+    try {
+      await (_keepAwake ? WakelockPlus.enable() : WakelockPlus.disable());
+    } catch (_) {
+      // No wake lock on this platform or browser.
+    }
+  }
+
+  void _toggleKeepAwake() {
+    setState(() => _keepAwake = !_keepAwake);
+    widget.api.prefs.setBool('keep_awake', _keepAwake);
+    _applyKeepAwake();
+  }
+
+  bool _unavailable(BookItem item) =>
+      !_tryOnline &&
+      widget.offline.filePath(widget.book.id, item.id) == null &&
+      (widget.api.offlineMode || widget.serverUnreachable);
+
+  void _go(int page) {
+    final item = _item;
+    if (item == null) return;
+    if (item.isEpub) {
+      _epub.currentState?.goTo(page);
+    } else {
+      _pdf.currentState?.goTo(page);
+    }
+  }
+
+  void _chooseFile(int index) {
+    if (index == _index) return;
+    setState(() {
+      _index = index;
+      _startPage = null;
+      _page = 1;
+      _pages = 1;
+      _tryOnline = false;
+      _pdf = GlobalKey<PdfViewState>();
+      _epub = GlobalKey<EpubViewState>();
+    });
+    _marks.refresh(_documents[index].id).then((_) => _redraw());
+  }
+
+  void _shown(int page, int pages) {
+    if (page == _page && pages == _pages) return;
+    setState(() {
+      _page = page;
+      _pages = pages;
+    });
+  }
+
+  Future<void> _toggleFavourite() async {
+    final book = widget.book;
+    final wanted = !book.favourite;
+    setState(() => book.favourite = wanted);
+    await SyncQueue(widget.api).put(SyncQueue.favouriteKey(book.id),
+        wanted ? 'PUT' : 'DELETE', '/favourites/${book.id}');
+  }
+
+  // ── bookmarks ───────────────────────────────────────────────────────────
+  Future<void> _bookmarkHere() async {
+    final item = _item;
+    if (item == null) return;
+    final existing = _marks.on(item.id, _page);
+    if (existing != null && existing.id != null) {
+      final changed = await askBookmark(context,
+          title: existing.title,
+          note: existing.note,
+          heading: 'Signet, page $_page');
+      if (changed != null) {
+        await _marks.edit(item.id, existing.id!, changed.title, changed.note);
+      }
+    } else {
+      final made = await askBookmark(context,
+          title: 'Page $_page', heading: 'Nouveau signet, page $_page');
+      if (made != null) {
+        await _marks.add(item.id, _page, made.title, made.note);
+        if (mounted) showMessage(context, 'Signet enregistré');
+      }
+    }
+    _redraw();
+  }
+
+  Future<void> _showBookmarks() async {
+    final item = _item;
+    if (item == null) return;
+    await showBookmarksSheet(context, _marks, item.id, _page, _go, _redraw);
+    _redraw();
+  }
+
+  // ── copying a recipe ────────────────────────────────────────────────────
+  Future<void> _copyText() async {
+    final item = _item;
+    if (item == null) return;
+    String? text;
+    if (item.isEpub) {
+      text = _epub.currentState?.text;
+    } else {
+      text = await _pageText(item);
+    }
+    if (text == null || !mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheet) => SafeArea(
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.8,
+          maxChildSize: 0.95,
+          builder: (_, scroll) => Column(
+            children: [
+              ListTile(
+                title: Text('Texte de la page $_page'),
+                trailing: FilledButton.icon(
+                  icon: const Icon(Icons.copy),
+                  label: const Text('Copier'),
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: text!));
+                    if (sheet.mounted) {
+                      Navigator.pop(sheet);
+                      showMessage(context,
+                          'Copié. Collez-le dans Mealie ou une autre application.');
+                    }
+                  },
+                ),
+              ),
+              Expanded(
+                child: SingleChildScrollView(
+                  controller: scroll,
+                  padding: const EdgeInsets.all(16),
+                  child: SelectableText(
+                      text!.isEmpty ? 'Aucun texte trouvé sur cette page.' : text),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The text of the current page; reads it with OCR if the page is a picture
+  /// and the user agrees. Null if there is nothing to show.
+  Future<String?> _pageText(BookItem item) async {
+    if (widget.api.offlineMode || widget.serverUnreachable) {
+      showMessage(context, 'Copier le texte demande le serveur.');
+      return null;
+    }
+    try {
+      var reply = await widget.api
+          .call('GET', '/items/${item.id}/pages/$_page/text') as Map;
+      if (reply['source'] == 'none') {
+        if (reply['ocr_available'] != true) {
+          if (mounted) {
+            showMessage(context,
+                'Cette page est une image et l’OCR n’est pas installé sur le serveur.');
+          }
+          return null;
+        }
+        if (!mounted) return null;
+        final read = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Page sans texte'),
+            content: const Text(
+                'Cette page est une image. La lire par OCR prend quelques secondes.'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Annuler')),
+              FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Lire la page')),
+            ],
+          ),
+        );
+        if (read != true) return null;
+        if (mounted) showMessage(context, 'Lecture de la page…');
+        reply = await widget.api.call('GET',
+            '/items/${item.id}/pages/$_page/text?ocr=1', null,
+            const Duration(minutes: 3)) as Map;
+      }
+      return reply['text'] as String? ?? '';
+    } catch (e) {
+      if (mounted) showMessage(context, '$e');
+      return null;
+    }
+  }
+
+  Future<void> _ocrBook() async {
+    final item = _item;
+    if (item == null) return;
+    try {
+      await widget.api.call('POST', '/items/${item.id}/ocr');
+      if (mounted) {
+        showMessage(context,
+            'OCR lancé. Le livre deviendra consultable dans la recherche une fois terminé.');
+      }
+    } catch (e) {
+      if (mounted) showMessage(context, '$e');
+    }
+  }
+
+  // ── downloads ───────────────────────────────────────────────────────────
+  Future<void> _downloadMenu() async {
+    final book = widget.book;
+    final offline = widget.offline;
+    final all = book.items.where((i) => i.isDownloadable).toList();
+    final missing =
+        all.where((i) => offline.filePath(book.id, i.id) == null).toList();
+    final saved = offline.bookIds.contains(book.id);
+    final sizes = missing.map((i) => i.size).whereType<int>();
+    final size =
+        sizes.isEmpty ? null : formatBytes(sizes.fold(0, (a, b) => a + b));
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheet) {
+        Widget option(String value, IconData icon, String title,
+                [String? detail]) =>
+            ListTile(
+              leading: Icon(icon),
+              title: Text(title),
+              subtitle: detail == null ? null : Text(detail),
+              onTap: () => Navigator.pop(sheet, value),
+            );
+        return SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (saved)
+                  ListTile(
+                    leading:
+                        const Icon(Icons.check_circle, color: Colors.green),
+                    title: Text(
+                        '${all.length - missing.length} fichier(s) sur ${all.length} téléchargé(s)'),
+                    subtitle: Text(
+                        '${formatBytes(offline.bookSize(book.id))} sur cet appareil'),
+                  ),
+                if (missing.isNotEmpty) ...[
+                  option(
+                      'all',
+                      Icons.download_outlined,
+                      saved ? 'Télécharger ce qui manque' : 'Télécharger',
+                      [
+                        '${missing.length} fichier(s)',
+                        if (size != null) size,
+                      ].join(' · ')),
+                  if (missing.length > 1)
+                    option('choose', Icons.checklist, 'Choisir quoi télécharger'),
+                ],
+                if (saved) ...[
+                  if (all.length > 1)
+                    option('delete', Icons.folder_delete_outlined,
+                        'Choisir des fichiers à supprimer'),
+                  option('remove', Icons.delete_outline,
+                      'Supprimer le livre de cet appareil'),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (choice == null || !mounted) return;
+    switch (choice) {
+      case 'all':
+        await widget.downloads.start(book, only: {for (final i in missing) i.id});
+      case 'choose':
+        final ids =
+            await Navigator.of(context).push(MaterialPageRoute<Set<String>>(
+          builder: (_) => FilesScreen(
+            book: book,
+            deleting: false,
+            sizeOnDevice: (id) => offline.fileSize(book.id, id),
+          ),
+        ));
+        if (ids == null || !mounted) return;
+        await widget.downloads.start(book, only: ids);
+      case 'delete':
+        await deleteDownloadedFiles(context, offline, book);
+        _redraw();
+      case 'remove':
+        await deleteBookDownload(context, offline, book.id, book.title);
+        _redraw();
+    }
+  }
+
+  Future<void> _pickFile() async {
+    final chosen = await showModalBottomSheet<int>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final (n, item) in _documents.indexed)
+              ListTile(
+                selected: n == _index,
+                leading: Icon(item.isEpub
+                    ? Icons.menu_book_outlined
+                    : Icons.picture_as_pdf_outlined),
+                title: Text(item.label),
+                subtitle: Text(item.format),
+                onTap: () => Navigator.pop(sheet, n),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (chosen != null) _chooseFile(chosen);
+  }
+
+  Widget _body(BookItem item) {
+    if (_unavailable(item)) {
+      return NotDownloaded(
+        item: item,
+        onDownload: widget.api.offlineMode
+            ? null
+            : () => widget.downloads.start(widget.book, only: {item.id}),
+        onTryAnyway:
+            widget.api.offlineMode ? null : () => setState(() => _tryOnline = true),
+      );
+    }
+    return item.isEpub
+        ? EpubView(
+            key: _epub,
+            api: widget.api,
+            offline: widget.offline,
+            bookId: widget.book.id,
+            item: item,
+            startPage: _startPage,
+            onPage: _shown)
+        : PdfView(
+            key: _pdf,
+            api: widget.api,
+            offline: widget.offline,
+            bookId: widget.book.id,
+            item: item,
+            startPage: _startPage,
+            onPage: _shown);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = _item;
+    final book = widget.book;
+    final marked = item != null && _marks.on(item.id, _page) != null;
+    final status = widget.downloads.status(book.id);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          _documents.length > 1 && item != null
+              ? '${book.title} · ${item.label}'
+              : book.title,
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: [
+          if (item != null && !_unavailable(item)) ...[
+            IconButton(
+              tooltip: marked ? 'Modifier le signet' : 'Ajouter un signet ici',
+              icon: Icon(marked ? Icons.bookmark : Icons.bookmark_border),
+              color: marked ? Colors.redAccent : null,
+              onPressed: _bookmarkHere,
+            ),
+            IconButton(
+              tooltip: 'Copier le texte de la page',
+              icon: const Icon(Icons.copy_all_outlined),
+              onPressed: _copyText,
+            ),
+          ],
+          IconButton(
+            tooltip: 'Favori',
+            icon: Icon(book.favourite ? Icons.favorite : Icons.favorite_border),
+            color: book.favourite ? Colors.redAccent : null,
+            onPressed: _toggleFavourite,
+          ),
+          PopupMenuButton<String>(
+            onSelected: (choice) async {
+              switch (choice) {
+                case 'bookmarks':
+                  await _showBookmarks();
+                case 'file':
+                  await _pickFile();
+                case 'collections':
+                  await showCollectionsSheet(
+                      context, widget.api, book.id, () {});
+                case 'download':
+                  await _downloadMenu();
+                case 'ocr':
+                  await _ocrBook();
+                case 'awake':
+                  _toggleKeepAwake();
+              }
+            },
+            itemBuilder: (_) => [
+              if (item != null)
+                const PopupMenuItem(
+                    value: 'bookmarks', child: Text('Signets de ce livre')),
+              if (_documents.length > 1)
+                const PopupMenuItem(
+                    value: 'file', child: Text('Choisir un fichier')),
+              const PopupMenuItem(
+                  value: 'collections', child: Text('Collections')),
+              if (widget.offline.supported)
+                const PopupMenuItem(
+                    value: 'download', child: Text('Télécharger')),
+              if (item != null &&
+                  item.canOcr &&
+                  !widget.api.offlineMode &&
+                  !widget.serverUnreachable)
+                const PopupMenuItem(
+                    value: 'ocr', child: Text('Lire par OCR (rendre cherchable)')),
+              CheckedPopupMenuItem(
+                  value: 'awake',
+                  checked: _keepAwake,
+                  child: const Text('Garder l’écran allumé')),
+            ],
+          ),
+        ],
+        bottom: status == null
+            ? null
+            : PreferredSize(
+                preferredSize: const Size.fromHeight(24),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(status, style: const TextStyle(fontSize: 12)),
+                ),
+              ),
+      ),
+      body: item == null
+          ? const Center(child: Text('Rien à lire dans ce livre.'))
+          : _body(item),
+    );
+  }
+}

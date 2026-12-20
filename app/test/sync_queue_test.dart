@@ -60,31 +60,30 @@ void main() {
     expect(sent, ['PUT /api/favourites/l ']);
   });
 
-  test('waiting changes show on a lesson and on the library list', () async {
-    final lesson = Lesson(
+  test('waiting changes show on a book and on the library list', () async {
+    final book = Book(
       id: 'l',
       title: 'L',
-      artist: '',
+      author: '',
       favourite: false,
       items: [
-        LessonItem(
-            id: 'v', path: 'v.mp4', kind: 'video', title: 'v', section: ''),
-        LessonItem(
-            id: 'd', path: 'd.pdf', kind: 'pdf', title: 'd', section: ''),
+        BookItem(id: 'd', path: 'd.pdf', kind: 'pdf', title: 'd', section: ''),
       ],
     );
     await queue.put('fav:l', 'PUT', '/favourites/l');
-    await queue.put('progress:v', 'PUT', '/items/v/progress', {'position': 42});
-    await queue.put(SyncQueue.linkKey('l', 'v'), 'PUT', '/lessons/l/links/v',
-        {'document_id': 'd', 'page': 7});
-    queue.applyTo(lesson);
-    expect(lesson.favourite, isTrue);
-    expect(lesson.items[0].progress, 42);
-    expect(lesson.links['v']!.page, 7);
+    await queue.put('progress:d', 'PUT', '/items/d/progress', {'position': 42});
+    queue.applyTo(book);
+    expect(book.favourite, isTrue);
+    expect(book.items[0].progress, 42);
 
-    await queue.put(
-        SyncQueue.linkKey('l', 'v'), 'DELETE', '/lessons/l/links/v');
-    queue.applyTo(lesson);
-    expect(lesson.links, isEmpty);
+    final summary = BookSummary(
+        id: 'l',
+        title: 'L',
+        author: '',
+        category: '',
+        kinds: const ['pdf'],
+        favourite: false);
+    queue.applyToSummaries([summary]);
+    expect(summary.favourite, isTrue);
   });
 }

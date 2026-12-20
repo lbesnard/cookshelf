@@ -59,7 +59,7 @@ class SyncQueue {
         } on ApiException catch (e) {
           // 0: offline mode. 401: signed out. Both mean "try again later".
           if (e.status == 0 || e.status == 401) return false;
-          // Other errors (a lesson that is gone) will not fix themselves.
+          // Other errors (a book that is gone) will not fix themselves.
         } catch (_) {
           return false;
         }
@@ -76,41 +76,28 @@ class SyncQueue {
     }
   }
 
-  static String favouriteKey(String lessonId) => 'fav:$lessonId';
-  static String linkKey(String lessonId, String mediaId) =>
-      'link:$lessonId:$mediaId';
+  static String favouriteKey(String bookId) => 'fav:$bookId';
 
-  /// Puts changes that haven't reached the server yet on top of a lesson, so
+  /// Puts changes that haven't reached the server yet on top of a book, so
   /// what you did offline shows even though the saved copy is older.
-  void applyTo(Lesson lesson) {
+  void applyTo(Book book) {
     final queue = _read();
     final byKey = {for (final op in queue) op['key'] as String: op};
-    final heart = byKey[favouriteKey(lesson.id)];
-    if (heart != null) lesson.favourite = heart['method'] == 'PUT';
-    for (final item in lesson.items) {
+    final heart = byKey[favouriteKey(book.id)];
+    if (heart != null) book.favourite = heart['method'] == 'PUT';
+    for (final item in book.items) {
       final progress = byKey['progress:${item.id}'];
       final position = (progress?['body'] as Map?)?['position'] as num?;
       if (position != null) item.progress = position.toDouble();
-      final link = byKey[linkKey(lesson.id, item.id)];
-      if (link == null) continue;
-      final body = link['body'] as Map?;
-      if (link['method'] == 'DELETE' || body == null) {
-        lesson.links.remove(item.id);
-      } else {
-        lesson.links[item.id] = PageLink(
-            mediaId: item.id,
-            documentId: body['document_id'] as String,
-            page: body['page'] as int);
-      }
     }
   }
 
   /// Same for the library list: hearts changed offline.
-  void applyToSummaries(Iterable<LessonSummary> lessons) {
+  void applyToSummaries(Iterable<BookSummary> books) {
     final queue = {for (final op in _read()) op['key'] as String: op};
-    for (final lesson in lessons) {
-      final heart = queue[favouriteKey(lesson.id)];
-      if (heart != null) lesson.favourite = heart['method'] == 'PUT';
+    for (final book in books) {
+      final heart = queue[favouriteKey(book.id)];
+      if (heart != null) book.favourite = heart['method'] == 'PUT';
     }
   }
 }

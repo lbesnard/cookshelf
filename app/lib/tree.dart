@@ -1,14 +1,14 @@
 import 'models.dart';
 
-/// One visible line of the folder tree: a folder, or a lesson.
+/// One visible line of the folder tree: a folder, or a book.
 class TreeRow {
   TreeRow.folder(this.path, this.name, this.depth,
       {required this.expanded, required this.count})
-      : lesson = null;
+      : book = null;
 
-  TreeRow.lesson(LessonSummary this.lesson, this.depth)
-      : path = lesson.path,
-        name = lesson.title,
+  TreeRow.book(BookSummary this.book, this.depth)
+      : path = book.path,
+        name = book.title,
         expanded = false,
         count = 0;
 
@@ -17,31 +17,31 @@ class TreeRow {
   final int depth;
   final bool expanded;
 
-  /// Lessons inside a folder, at any depth.
+  /// Books inside a folder, at any depth.
   final int count;
-  final LessonSummary? lesson;
+  final BookSummary? book;
 }
 
 class _Folder {
   final folders = <String, _Folder>{};
-  final lessons = <LessonSummary>[];
+  final books = <BookSummary>[];
 
   int get count =>
-      folders.values.fold(lessons.length, (sum, f) => sum + f.count);
+      folders.values.fold(books.length, (sum, f) => sum + f.count);
 }
 
-/// The lines to show for [lessons], given which folder paths are open.
+/// The lines to show for [books], given which folder paths are open.
 /// Folders come first, each followed by its contents if open.
-List<TreeRow> treeRows(List<LessonSummary> lessons, Set<String> open,
+List<TreeRow> treeRows(List<BookSummary> books, Set<String> open,
     {bool openAll = false}) {
   final root = _Folder();
-  for (final lesson in lessons) {
-    final parts = lesson.path.split('/');
+  for (final book in books) {
+    final parts = book.path.split('/');
     var folder = root;
     for (final name in parts.take(parts.length - 1)) {
       folder = folder.folders.putIfAbsent(name, _Folder.new);
     }
-    folder.lessons.add(lesson);
+    folder.books.add(book);
   }
 
   final rows = <TreeRow>[];
@@ -55,9 +55,9 @@ List<TreeRow> treeRows(List<LessonSummary> lessons, Set<String> open,
           expanded: expanded, count: child.count));
       if (expanded) add(child, childPath, depth + 1);
     }
-    for (final lesson in folder.lessons
+    for (final book in folder.books
       ..sort((a, b) => byName(a.title, b.title))) {
-      rows.add(TreeRow.lesson(lesson, depth));
+      rows.add(TreeRow.book(book, depth));
     }
   }
 

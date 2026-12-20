@@ -10,7 +10,7 @@ class _SlowOffline implements Offline {
   int started = 0;
 
   @override
-  Future<void> download(Lesson lesson, void Function(String) onStatus,
+  Future<void> download(Book book, void Function(String) onStatus,
       {String? quality, Set<String>? only}) {
     started++;
     onStatus('Downloading 1/2…');
@@ -24,14 +24,14 @@ class _SlowOffline implements Offline {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('one download per lesson, with a status until it ends', () async {
+  test('one download per book, with a status until it ends', () async {
     final offline = _SlowOffline();
     final downloads = Downloads(offline);
-    final lesson =
-        Lesson(id: 'a', title: 'A', artist: '', items: [], favourite: false);
+    final book =
+        Book(id: 'a', title: 'A', author: '', items: [], favourite: false);
 
-    final first = downloads.start(lesson);
-    await downloads.start(lesson); // tapped again: ignored
+    final first = downloads.start(book);
+    await downloads.start(book); // tapped again: ignored
     expect(offline.started, 1);
     expect(downloads.status('a'), 'Downloading 1/2…');
 

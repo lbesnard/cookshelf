@@ -18,131 +18,72 @@ Future<bool> _confirmDelete(
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Keep')),
+            child: const Text('Garder')),
         FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete')),
+            child: const Text('Supprimer')),
       ],
     ),
   );
   return delete ?? false;
 }
 
-/// Deletes the whole downloaded copy of a lesson, after asking.
-Future<void> deleteLessonDownload(
+/// Deletes the whole downloaded copy of a book, after asking.
+Future<void> deleteBookDownload(
     BuildContext context, Offline offline, String id, String title) async {
-  final size = formatBytes(offline.lessonSize(id));
+  final size = formatBytes(offline.bookSize(id));
   if (await _confirmDelete(
       context,
-      'Delete the whole lesson?',
-      'Everything saved of "$title" on this device ($size) will be deleted. '
-          'The lesson stays on your server.')) {
+      'Supprimer tout le livre ?',
+      'Tout ce qui est enregistré de « $title » sur cet appareil ($size) sera '
+          'supprimé. Le livre reste sur votre serveur.')) {
     await offline.remove(id);
   }
 }
 
-/// Lets the user pick downloaded files and folders of a lesson to delete.
+/// Lets the user pick downloaded files of a book to delete.
 Future<void> deleteDownloadedFiles(
-    BuildContext context, Offline offline, Lesson lesson) async {
+    BuildContext context, Offline offline, Book book) async {
   final ids = await Navigator.of(context).push(MaterialPageRoute<Set<String>>(
     builder: (_) => FilesScreen(
-      lesson: lesson,
+      book: book,
       deleting: true,
-      sizeOnDevice: (item) => offline.fileSize(lesson.id, item),
+      sizeOnDevice: (item) => offline.fileSize(book.id, item),
     ),
   ));
   if (ids == null || !context.mounted) return;
   final size = formatBytes(ids.fold<int>(
-      0, (sum, item) => sum + (offline.fileSize(lesson.id, item) ?? 0)));
-  final files = ids.length == 1 ? 'file' : 'files';
+      0, (sum, item) => sum + (offline.fileSize(book.id, item) ?? 0)));
+  final files = ids.length == 1 ? 'fichier' : 'fichiers';
   if (await _confirmDelete(
       context,
-      'Delete ${ids.length} $files?',
-      '$size will be freed on this device. '
-          'The files stay on your server.')) {
-    await offline.removeFiles(lesson.id, ids);
-  }
-}
-
-/// Asks what to do with files the server converted while the app was closed.
-/// Closing the question without answering changes nothing; [asked] keeps it
-/// from coming back until the app is started again.
-Future<void> offerReadyDownloads(BuildContext context, Offline offline,
-    Downloads downloads, Set<String> asked) async {
-  for (final ready in await offline.readyDownloads()) {
-    final id = ready.lesson.id;
-    final key = '$id ${ready.quality}';
-    if (!context.mounted) return;
-    if (asked.contains(key) || downloads.status(id) != null) continue;
-    asked.add(key);
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Ready to download'),
-        content: SingleChildScrollView(
-          child: Text([
-            'The server has finished converting:',
-            '',
-            ready.lesson.title,
-            for (final item in ready.items) '• ${item.label}',
-            '',
-            'Download to this device?',
-            '',
-            'No deletes the converted copy from the server. '
-                'Your original files are not touched.',
-            if (ready.quality == null)
-              'It is also the copy used for playing, so playing this later '
-                  'would convert it again.',
-          ].join('\n')),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('No, delete')),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Yes, download')),
-        ],
-      ),
-    );
-    if (yes == null) continue;
-    if (yes) {
-      // Not awaited: the next question shouldn't wait for this download.
-      downloads.start(ready.lesson,
-          quality: ready.quality, only: {for (final i in ready.items) i.id});
-    } else {
-      try {
-        await offline.declineReady(ready);
-      } catch (e) {
-        messengerKey.currentState?.showSnackBar(
-            SnackBar(content: Text('Could not delete it from the server: $e')));
-      }
-    }
+      'Supprimer ${ids.length} $files ?',
+      '$size seront libérés sur cet appareil. '
+          'Les fichiers restent sur votre serveur.')) {
+    await offline.removeFiles(book.id, ids);
   }
 }
 
 /// Downloads in progress. They belong to the app, not to a screen, so they
-/// carry on when you leave the lesson.
+/// carry on when you leave the book.
 class Downloads extends ChangeNotifier {
   Downloads(this.offline);
 
   final Offline offline;
   final _active = <String, String>{};
 
-  /// What the lesson's download is doing, or null if it is not downloading.
-  String? status(String lessonId) => _active[lessonId];
+  /// What the book's download is doing, or null if it is not downloading.
+  String? status(String bookId) => _active[bookId];
 
-  Future<void> start(Lesson lesson,
-      {String? quality, Set<String>? only}) async {
-    final id = lesson.id;
+  Future<void> start(Book book, {Set<String>? only}) async {
+    final id = book.id;
     if (_active.containsKey(id)) return;
-    _set(id, 'Starting download…');
+    _set(id, 'Démarrage du téléchargement…');
     try {
-      await offline.download(lesson, (status) => _set(id, status),
-          quality: quality, only: only);
-      _message('Saved "${lesson.title}" for offline use');
+      await offline.download(book, (status) => _set(id, status), only: only);
+      _message('« ${book.title} » est disponible hors ligne');
     } catch (e) {
-      _message('Download of "${lesson.title}" failed: $e');
+      _message('Échec du téléchargement de « ${book.title} » : $e');
     } finally {
       _active.remove(id);
       notifyListeners();

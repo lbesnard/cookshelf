@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models.dart';
 
-/// Stands in for the player or the PDF when the file is not on the device and
+/// Stands in for the reader when the file is not on the device and
 /// there is no server to get it from.
 class NotDownloaded extends StatelessWidget {
   const NotDownloaded({
@@ -12,18 +12,12 @@ class NotDownloaded extends StatelessWidget {
     required this.onTryAnyway,
   });
 
-  final LessonItem item;
+  final BookItem item;
   final VoidCallback? onDownload;
   final VoidCallback? onTryAnyway;
 
   @override
   Widget build(BuildContext context) {
-    final what = switch (item.kind) {
-      'video' => 'This video',
-      'audio' => 'This audio track',
-      'pdf' => 'This PDF',
-      _ => 'This picture',
-    };
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
@@ -32,14 +26,14 @@ class NotDownloaded extends StatelessWidget {
           children: [
             const Icon(Icons.cloud_off_outlined, size: 48),
             const SizedBox(height: 12),
-            Text('$what is not downloaded',
+            Text('Ce livre n’est pas téléchargé',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
             Text(item.label, textAlign: TextAlign.center),
             const SizedBox(height: 12),
             if (onTryAnyway == null)
-              const Text('Turn off offline mode to stream or download it.',
+              const Text('Désactivez le mode hors ligne pour le lire ou le télécharger.',
                   textAlign: TextAlign.center)
             else
               Wrap(
@@ -49,11 +43,11 @@ class NotDownloaded extends StatelessWidget {
                   FilledButton.tonalIcon(
                     onPressed: onDownload,
                     icon: const Icon(Icons.download_outlined),
-                    label: const Text('Download'),
+                    label: const Text('Télécharger'),
                   ),
                   TextButton(
                     onPressed: onTryAnyway,
-                    child: const Text('Try streaming'),
+                    child: const Text('Essayer en ligne'),
                   ),
                 ],
               ),

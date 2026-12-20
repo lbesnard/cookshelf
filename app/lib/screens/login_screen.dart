@@ -40,7 +40,7 @@ class _LoginScreenState extends State<LoginScreen> {
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
-      if (mounted) setState(() => _error = 'Could not reach the server');
+      if (mounted) setState(() => _error = 'Impossible de joindre le serveur');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -67,25 +67,25 @@ class _LoginScreenState extends State<LoginScreen> {
                     controller: _server,
                     keyboardType: TextInputType.url,
                     decoration: const InputDecoration(
-                        labelText: 'Server address',
-                        hintText: 'guitar.example.com or 192.168.1.10:8085'),
+                        labelText: 'Adresse du serveur',
+                        hintText: 'recettes.exemple.fr ou 192.168.1.10:8085'),
                   ),
                 TextField(
                   controller: _user,
                   autofillHints: const [AutofillHints.username],
-                  decoration: const InputDecoration(labelText: 'Username'),
+                  decoration: const InputDecoration(labelText: 'Identifiant'),
                 ),
                 TextField(
                   controller: _password,
                   obscureText: true,
                   autofillHints: const [AutofillHints.password],
-                  decoration: const InputDecoration(labelText: 'Password'),
+                  decoration: const InputDecoration(labelText: 'Mot de passe'),
                   onSubmitted: (_) => _submit(),
                 ),
                 CheckboxListTile(
                   value: _remember,
                   onChanged: (v) => setState(() => _remember = v ?? false),
-                  title: const Text('Remember me'),
+                  title: const Text('Rester connecté'),
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
                 ),
@@ -98,7 +98,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 FilledButton(
                   onPressed: _busy ? null : _submit,
-                  child: Text(_busy ? 'Logging in…' : 'Log in'),
+                  child: Text(_busy ? 'Connexion…' : 'Se connecter'),
                 ),
               ],
             ),

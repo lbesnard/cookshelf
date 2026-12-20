@@ -1,33 +1,38 @@
-class LessonSummary {
-  LessonSummary({
+class BookSummary {
+  BookSummary({
     required this.id,
     required this.title,
-    required this.artist,
+    required this.author,
     required this.category,
     required this.kinds,
     required this.favourite,
+    this.bookmarks = 0,
     this.lastOpened,
     this.path = '',
   });
 
   final String id;
   final String title;
-  final String artist;
+  final String author;
   final String category;
   final List<String> kinds;
   bool favourite;
+
+  /// Pages the user bookmarked in this book.
+  final int bookmarks;
 
   /// Folder path in the library, used by the tree view.
   final String path;
   final int? lastOpened;
 
-  factory LessonSummary.fromJson(Map<String, dynamic> json) => LessonSummary(
+  factory BookSummary.fromJson(Map<String, dynamic> json) => BookSummary(
         id: json['id'] as String,
         title: json['title'] as String,
-        artist: json['artist'] as String? ?? '',
+        author: json['author'] as String? ?? '',
         category: json['category'] as String? ?? '',
         kinds: List<String>.from(json['kinds'] as List? ?? const []),
         favourite: json['favourite'] as bool? ?? false,
+        bookmarks: json['bookmarks'] as int? ?? 0,
         lastOpened: json['last_opened'] as int?,
         path: json['path'] as String? ?? '',
       );
@@ -35,17 +40,18 @@ class LessonSummary {
   Map<String, dynamic> toJson() => {
         'id': id,
         'title': title,
-        'artist': artist,
+        'author': author,
         'category': category,
         'kinds': kinds,
         'favourite': favourite,
+        'bookmarks': bookmarks,
         'last_opened': lastOpened,
         'path': path,
       };
 }
 
-class LessonItem {
-  LessonItem({
+class BookItem {
+  BookItem({
     required this.id,
     required this.path,
     required this.kind,
@@ -53,36 +59,55 @@ class LessonItem {
     required this.section,
     this.progress,
     this.size,
+    this.pages,
+    this.ocr = false,
+    this.searchable = true,
   });
 
   final String id;
   final String path;
+
+  /// 'pdf', 'epub', 'pages' (photographed pages, served as a PDF) or 'image'.
   final String kind;
   final String title;
   final String section;
 
-  /// Seconds for media, page number for PDFs.
+  /// The page the user was on.
   double? progress;
 
-  /// Bytes on the server. Null from servers too old to say.
+  /// Bytes on the server. Null for photo books, which are assembled on demand.
   final int? size;
 
-  bool get isMedia => kind == 'video' || kind == 'audio' || kind == 'dvd';
-  bool get isDocument => kind == 'pdf' || kind == 'image';
+  /// Pages (chapters for an EPUB) once the server has read the text.
+  final int? pages;
+
+  /// Whether OCR has been run on it.
+  final bool ocr;
+
+  /// False for a scan with no text to search or copy, until OCR is run.
+  final bool searchable;
+
+  bool get isDocument => kind == 'pdf' || kind == 'epub' || kind == 'pages';
+  bool get isEpub => kind == 'epub';
 
   /// Whether the file can be kept on the device for offline use.
-  bool get isDownloadable => (isMedia && kind != 'dvd') || isDocument;
+  bool get isDownloadable => isDocument;
+
+  /// File extension of what the server sends.
+  String get extension => kind == 'epub' ? 'epub' : 'pdf';
+
+  /// Scans can be read by OCR; EPUBs already have their text.
+  bool get canOcr => kind != 'epub' && !ocr && !searchable;
 
   String get label => section.isEmpty ? title : '$section · $title';
 
-  /// The file type, such as MP4 or AVI.
-  String get format {
-    if (kind == 'dvd') return 'DVD';
-    final dot = path.lastIndexOf('.');
-    return dot < 0 ? '' : path.substring(dot + 1).toUpperCase();
-  }
+  String get format => switch (kind) {
+        'pages' => 'Photos',
+        'epub' => 'EPUB',
+        _ => 'PDF',
+      };
 
-  factory LessonItem.fromJson(Map<String, dynamic> json) => LessonItem(
+  factory BookItem.fromJson(Map<String, dynamic> json) => BookItem(
         id: json['id'] as String,
         path: json['path'] as String,
         kind: json['kind'] as String,
@@ -90,6 +115,9 @@ class LessonItem {
         section: json['section'] as String? ?? '',
         progress: (json['progress'] as num?)?.toDouble(),
         size: json['size'] as int?,
+        pages: json['pages'] as int?,
+        ocr: (json['ocr'] ?? 0) == 1 || json['ocr'] == true,
+        searchable: json['searchable'] as bool? ?? true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -100,169 +128,198 @@ class LessonItem {
         'section': section,
         'progress': progress,
         'size': size,
+        'pages': pages,
+        'ocr': ocr,
+        'searchable': searchable,
       };
 }
 
-/// The PDF page that goes with a video or audio file.
-class PageLink {
-  PageLink({required this.mediaId, required this.documentId, this.page = 1});
-
-  final String mediaId;
-  final String documentId;
-  final int page;
-
-  factory PageLink.fromJson(Map<String, dynamic> json) => PageLink(
-        mediaId: json['media_id'] as String,
-        documentId: json['document_id'] as String,
-        page: json['page'] as int,
-      );
-
-  Map<String, dynamic> toJson() =>
-      {'media_id': mediaId, 'document_id': documentId, 'page': page};
-
-  /// By media id. Missing in lessons saved by older versions.
-  static Map<String, PageLink> mapFrom(Object? list) => {
-        for (final json in list as List? ?? const [])
-          (json as Map)['media_id'] as String:
-              PageLink.fromJson(json.cast<String, dynamic>()),
-      };
-}
-
-class Lesson {
-  Lesson({
+class Book {
+  Book({
     required this.id,
     required this.title,
-    required this.artist,
+    required this.author,
     required this.items,
     required this.favourite,
-    Map<String, PageLink>? links,
-    Map<String, PageLink>? suggestions,
-  })  : links = links ?? {},
-        suggestions = suggestions ?? {};
+    this.collections = const [],
+  });
 
   final String id;
   final String title;
-  final String artist;
-  final List<LessonItem> items;
+  final String author;
+  final List<BookItem> items;
   bool favourite;
 
-  /// Confirmed by a user, and guessed from file names. Keyed by media id.
-  final Map<String, PageLink> links;
-  final Map<String, PageLink> suggestions;
+  /// Ids of the user's collections this book is in.
+  List<int> collections;
 
-  List<LessonItem> get media => items.where((i) => i.isMedia).toList();
-  List<LessonItem> get documents {
-    final docs = items.where((i) => i.isDocument).toList();
-    // Tab booklets first, cover scans after.
-    return [
-      ...docs.where((i) => i.kind == 'pdf'),
-      ...docs.where((i) => i.kind == 'image'),
-    ];
-  }
+  /// What can be read: PDFs, photo books and EPUBs. Loose cover pictures are not.
+  List<BookItem> get documents => items.where((i) => i.isDocument).toList();
 
-  List<LessonItem> get others =>
-      items.where((i) => !i.isMedia && !i.isDocument).toList();
-
-  factory Lesson.fromJson(Map<String, dynamic> json) => Lesson(
+  factory Book.fromJson(Map<String, dynamic> json) => Book(
         id: json['id'] as String,
         title: json['title'] as String,
-        artist: json['artist'] as String? ?? '',
+        author: json['author'] as String? ?? '',
         favourite: json['favourite'] as bool? ?? false,
+        collections: List<int>.from(json['collections'] as List? ?? const []),
         items: [
           for (final item in json['items'] as List)
-            LessonItem.fromJson(item as Map<String, dynamic>),
+            BookItem.fromJson(item as Map<String, dynamic>),
         ],
-        links: PageLink.mapFrom(json['links']),
-        suggestions: PageLink.mapFrom(json['suggestions']),
       );
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'title': title,
-        'artist': artist,
+        'author': author,
         'favourite': favourite,
+        'collections': collections,
         'items': [for (final item in items) item.toJson()],
-        'links': [for (final link in links.values) link.toJson()],
-        'suggestions': [for (final link in suggestions.values) link.toJson()],
       };
 }
 
-class Chapter {
-  Chapter({required this.start, required this.title, this.bookmarkId});
+/// A named page: a recipe worth coming back to.
+class PageMark {
+  PageMark({
+    required this.page,
+    required this.title,
+    this.note = '',
+    this.id,
+    this.itemId = '',
+    this.bookId = '',
+    this.bookTitle = '',
+    this.bookAuthor = '',
+  });
 
-  final double start;
+  final int page;
   final String title;
+  final String note;
 
-  /// Set when the user added it, so it can be removed.
-  final int? bookmarkId;
+  /// Set once the server knows it; negative while it only exists on the device.
+  final int? id;
 
-  factory Chapter.fromJson(Map<String, dynamic> json) => Chapter(
-        start: (json['start'] as num).toDouble(),
+  // Only filled in the list of every bookmark.
+  final String itemId;
+  final String bookId;
+  final String bookTitle;
+  final String bookAuthor;
+
+  PageMark copyWith({String? title, String? note, int? id}) => PageMark(
+        page: page,
+        title: title ?? this.title,
+        note: note ?? this.note,
+        id: id ?? this.id,
+        itemId: itemId,
+        bookId: bookId,
+        bookTitle: bookTitle,
+        bookAuthor: bookAuthor,
+      );
+
+  factory PageMark.fromJson(Map<String, dynamic> json) => PageMark(
+        page: json['page'] as int,
         title: json['title'] as String,
-        bookmarkId: json['id'] as int?,
+        note: json['note'] as String? ?? '',
+        id: json['id'] as int?,
+        itemId: json['item_id'] as String? ?? '',
+        bookId: json['book_id'] as String? ?? '',
+        bookTitle: json['book_title'] as String? ?? '',
+        bookAuthor: json['book_author'] as String? ?? '',
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'page': page,
+        'title': title,
+        'note': note,
+        'item_id': itemId,
+        'book_id': bookId,
+        'book_title': bookTitle,
+        'book_author': bookAuthor,
+      };
+}
+
+/// One of the user's own lists of books ("Noël", "À essayer").
+class Collection {
+  Collection({required this.id, required this.name, required this.bookIds});
+
+  final int id;
+  final String name;
+  final Set<String> bookIds;
+
+  factory Collection.fromJson(Map<String, dynamic> json) => Collection(
+        id: json['id'] as int,
+        name: json['name'] as String,
+        bookIds: Set<String>.from(json['book_ids'] as List? ?? const []),
       );
 }
 
-/// The file's own chapters plus the user's, in order. A user chapter at the
-/// same moment as one from the file replaces it: that is how renaming works.
-List<Chapter> mergeChapters(List<Chapter> fromFile, List<Chapter> own) => [
-      ...fromFile.where(
-          (f) => !own.any((o) => (o.start - f.start).abs() < 0.5)),
-      ...own,
-    ]..sort((a, b) => a.start.compareTo(b.start));
+/// A page that matched a search.
+class SearchHit {
+  SearchHit({
+    required this.itemId,
+    required this.bookId,
+    required this.bookTitle,
+    required this.bookAuthor,
+    required this.page,
+    required this.snippet,
+  });
 
-/// The chapter start to jump to from [position], in seconds, or null.
-/// [chapters] must be sorted. Going back within two seconds of a chapter's
-/// start goes to the one before, so repeated presses keep moving.
-double? adjacentChapter(List<Chapter> chapters, double position,
-    {required bool forward}) {
-  final starts = chapters.map((c) => c.start);
-  return forward
-      ? starts.where((s) => s > position + 0.5).firstOrNull
-      : starts.where((s) => s < position - 2).lastOrNull;
+  final String itemId;
+  final String bookId;
+  final String bookTitle;
+  final String bookAuthor;
+  final int page;
+
+  /// Text around the match, with the matched words between \x02 and \x03.
+  final String snippet;
+
+  factory SearchHit.fromJson(Map<String, dynamic> json) => SearchHit(
+        itemId: json['item_id'] as String,
+        bookId: json['book_id'] as String,
+        bookTitle: json['book_title'] as String? ?? '',
+        bookAuthor: json['book_author'] as String? ?? '',
+        page: json['page'] as int,
+        snippet: json['snippet'] as String? ?? '',
+      );
 }
 
-/// What to show while the server converts a file, from its status reply.
-String conversionText(Map<dynamic, dynamic> status) {
-  if (status['state'] == 'queued') return 'Waiting for another conversion…';
-  final done = status['progress'] as num?;
-  if (done == null) return 'Converting…';
-  final percent = '${(done * 100).floor()}%';
-  final eta = status['eta'] as num?;
-  if (eta == null) return 'Converting… $percent';
-  final left = eta < 60 ? '${eta.round()} s' : '${(eta / 60).ceil()} min';
-  return 'Converting… $percent, about $left left';
+/// Lower case without accents, so "creme" finds "Crème".
+String fold(String text) {
+  const from = 'àâäáãåçéèêëíìîïñóòôöõúùûüýÿœæ';
+  const to = 'aaaaaaceeeeiiiinooooouuuuyyoa';
+  final lower = text.toLowerCase();
+  final out = StringBuffer();
+  for (final rune in lower.runes) {
+    final char = String.fromCharCode(rune);
+    final at = from.indexOf(char);
+    out.write(at < 0 ? char : to[at]);
+  }
+  return out.toString();
 }
 
-/// Files of a lesson that the server has finished converting for a download
-/// which was interrupted while it waited for them.
-class ReadyDownload {
-  ReadyDownload(this.lesson, this.quality, this.items);
+enum LibraryFilter { all, favourites, recent, downloaded, collection }
 
-  final Lesson lesson;
-  final String? quality;
-  final List<LessonItem> items;
-}
-
-enum LibraryFilter { all, favourites, recent, downloaded }
-
-List<LessonSummary> filterLessons(
-  List<LessonSummary> lessons, {
+List<BookSummary> filterBooks(
+  List<BookSummary> books, {
   String query = '',
   String? category,
   LibraryFilter filter = LibraryFilter.all,
   Set<String> downloaded = const {},
+  Set<String> inCollection = const {},
 }) {
-  final words = query.toLowerCase().split(RegExp(r'\s+'))
+  final words = fold(query).split(RegExp(r'\s+'))
     ..removeWhere((w) => w.isEmpty);
-  final result = lessons.where((l) {
+  final result = books.where((l) {
     if (category != null && l.category != category) return false;
     if (filter == LibraryFilter.favourites && !l.favourite) return false;
     if (filter == LibraryFilter.recent && l.lastOpened == null) return false;
     if (filter == LibraryFilter.downloaded && !downloaded.contains(l.id)) {
       return false;
     }
-    final text = '${l.artist} ${l.title} ${l.category}'.toLowerCase();
+    if (filter == LibraryFilter.collection && !inCollection.contains(l.id)) {
+      return false;
+    }
+    final text = fold('${l.author} ${l.title} ${l.category}');
     return words.every(text.contains);
   }).toList();
   if (filter == LibraryFilter.recent) {

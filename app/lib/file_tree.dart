@@ -1,20 +1,20 @@
 import 'models.dart';
 
-/// A lesson's files arranged in their folders, for choosing what to download
+/// A book's files arranged in their folders, for choosing what to download
 /// or delete.
 class FileFolder {
   FileFolder(this.name);
 
   final String name;
   final folders = <FileFolder>[];
-  final files = <LessonItem>[];
+  final files = <BookItem>[];
 
   /// Every file in here, at any depth.
-  Iterable<LessonItem> get all =>
+  Iterable<BookItem> get all =>
       folders.expand((f) => f.all).followedBy(files);
 }
 
-FileFolder fileTree(Iterable<LessonItem> items) {
+FileFolder fileTree(Iterable<BookItem> items) {
   final root = FileFolder('');
   for (final item in items) {
     var folder = root;

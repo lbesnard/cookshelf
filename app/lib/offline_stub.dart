@@ -1,5 +1,6 @@
+import 'dart:typed_data';
+
 import 'package:flutter/widgets.dart';
-import 'package:video_player/video_player.dart';
 
 import 'api.dart';
 import 'models.dart';
@@ -8,16 +9,14 @@ class Offline {
   Offline(Api api);
 
   bool get supported => false;
-  Set<String> get lessonIds => const {};
-  Lesson? lesson(String id) => null;
-  String? filePath(String lessonId, String itemId) => null;
-  int? fileSize(String lessonId, String itemId) => null;
-  int lessonSize(String lessonId) => 0;
-  String? coverPath(String lessonId) => null;
-  Future<void> ensureCover(String lessonId) async {}
+  Set<String> get bookIds => const {};
+  Book? book(String id) => null;
+  String? filePath(String bookId, String itemId) => null;
+  int? fileSize(String bookId, String itemId) => null;
+  int bookSize(String bookId) => 0;
+  String? coverPath(String bookId) => null;
+  Future<void> ensureCover(String bookId) async {}
   Future<void> recover() async {}
-  Future<List<ReadyDownload>> readyDownloads() async => const [];
-  Future<void> declineReady(ReadyDownload ready) async {}
 
   String get storage => 'internal';
   Future<Object?> externalRoot() async => null;
@@ -25,16 +24,16 @@ class Offline {
   Future<void> moveStorage(String target, void Function(String) onStatus) async =>
       throw UnsupportedError('No local files on the web');
 
-  Future<void> download(Lesson lesson, void Function(String) onStatus,
-          {String? quality, Set<String>? only}) async =>
+  Future<void> download(Book book, void Function(String) onStatus,
+          {Set<String>? only}) async =>
       throw UnsupportedError('Offline use needs the Android app');
 
-  Future<void> removeFiles(String lessonId, Set<String> itemIds) async {}
-  Future<void> remove(String lessonId) async {}
+  Future<void> removeFiles(String bookId, Set<String> itemIds) async {}
+  Future<void> remove(String bookId) async {}
 
-  ImageProvider fileImage(String path) =>
+  Future<Uint8List> readBytes(String path) async =>
       throw UnsupportedError('No local files on the web');
 
-  VideoPlayerController fileController(String path) =>
+  ImageProvider fileImage(String path) =>
       throw UnsupportedError('No local files on the web');
 }

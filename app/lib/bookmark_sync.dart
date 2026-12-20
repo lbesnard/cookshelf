@@ -3,11 +3,11 @@ import 'dart:convert';
 import 'api.dart';
 import 'models.dart';
 
-/// PDF bookmarks kept on the device, so they show and can be changed with no
-/// server. Changes made offline are queued and sent when the server is back.
+/// Bookmarks (named pages) kept on the device, with the changes made offline
+/// queued until the server can be reached.
 ///
-/// A bookmark made offline has a negative temporary id until the server gives
-/// it a real one.
+/// A bookmark made offline gets a negative temporary id; the server's id
+/// replaces it when the change is sent.
 class BookmarkStore {
   BookmarkStore(this.api);
 
@@ -17,23 +17,21 @@ class BookmarkStore {
 
   String _key(String itemId) => 'bookmarks_$itemId';
   static const _queueKey = 'bookmark_queue';
+  static const _allKey = 'all_bookmarks';
+  static const _quick = Duration(seconds: 8);
 
-  List<Chapter> read(String itemId) {
+  List<PageMark> read(String itemId) {
     final raw = api.prefs.getString(_key(itemId));
     if (raw == null) return [];
     return [
       for (final b in jsonDecode(raw) as List)
-        Chapter.fromJson(b as Map<String, dynamic>),
+        PageMark.fromJson(b as Map<String, dynamic>),
     ];
   }
 
-  Future<void> _write(String itemId, List<Chapter> marks) =>
-      api.prefs.setString(
-          _key(itemId),
-          jsonEncode([
-            for (final b in marks)
-              {'id': b.bookmarkId, 'start': b.start, 'title': b.title},
-          ]));
+  Future<void> _write(String itemId, List<PageMark> marks) =>
+      api.prefs.setString(_key(itemId),
+          jsonEncode([for (final b in marks) b.toJson()]));
 
   List<Map<String, dynamic>> _queue() {
     final raw = api.prefs.getString(_queueKey);
@@ -55,37 +53,51 @@ class BookmarkStore {
     return next;
   }
 
-  Future<List<Chapter>> add(String itemId, int page, String title) async {
+  List<PageMark> _sorted(List<PageMark> marks) =>
+      marks..sort((a, b) => a.page.compareTo(b.page));
+
+  /// The bookmark on [page], if there is one.
+  PageMark? on(String itemId, int page) =>
+      read(itemId).where((m) => m.page == page).firstOrNull;
+
+  Future<List<PageMark>> add(String itemId, int page, String title,
+      [String note = '']) async {
     final id = _tempId();
-    final marks = [
+    final marks = _sorted([
       ...read(itemId),
-      Chapter(start: page.toDouble(), title: title, bookmarkId: id),
-    ]..sort((a, b) => a.start.compareTo(b.start));
+      PageMark(page: page, title: title, note: note, id: id, itemId: itemId),
+    ]);
     await _write(itemId, marks);
     await _saveQueue([
       ..._queue(),
-      {'op': 'add', 'item': itemId, 'id': id, 'start': page, 'title': title},
+      {
+        'op': 'add',
+        'item': itemId,
+        'id': id,
+        'page': page,
+        'title': title,
+        'note': note,
+      },
     ]);
     return marks;
   }
 
-  Future<List<Chapter>> rename(String itemId, int id, String title) async {
+  Future<List<PageMark>> edit(
+      String itemId, int id, String title, String note) async {
     final marks = [
       for (final b in read(itemId))
-        b.bookmarkId == id
-            ? Chapter(start: b.start, title: title, bookmarkId: id)
-            : b,
+        b.id == id ? b.copyWith(title: title, note: note) : b,
     ];
     await _write(itemId, marks);
     await _saveQueue([
       ..._queue(),
-      {'op': 'rename', 'item': itemId, 'id': id, 'title': title},
+      {'op': 'edit', 'item': itemId, 'id': id, 'title': title, 'note': note},
     ]);
     return marks;
   }
 
-  Future<List<Chapter>> remove(String itemId, int id) async {
-    final marks = read(itemId).where((b) => b.bookmarkId != id).toList();
+  Future<List<PageMark>> remove(String itemId, int id) async {
+    final marks = read(itemId).where((b) => b.id != id).toList();
     await _write(itemId, marks);
     await _saveQueue([
       ..._queue(),
@@ -94,8 +106,7 @@ class BookmarkStore {
     return marks;
   }
 
-  /// Sends the queued changes. Stops quietly if the server can't be reached.
-  /// Returns true when nothing is left waiting.
+  /// Sends the queued changes. False if the server could not be reached.
   Future<bool> flush() async {
     if (_flushing) return false;
     _flushing = true;
@@ -109,12 +120,12 @@ class BookmarkStore {
             final made = await api.call(
                 'POST',
                 '/items/${op['item']}/bookmarks',
-                {'start': op['start'], 'title': op['title']},
+                {'page': op['page'], 'title': op['title'], 'note': op['note']},
                 _quick) as Map;
             await _replaceId(op['item'] as String, id, made['id'] as int);
-          } else if (id > 0 && op['op'] == 'rename') {
-            await api.call(
-                'PUT', '/bookmarks/$id', {'title': op['title']}, _quick);
+          } else if (id > 0 && op['op'] == 'edit') {
+            await api.call('PUT', '/bookmarks/$id',
+                {'title': op['title'], 'note': op['note']}, _quick);
           } else if (id > 0) {
             await api.call('DELETE', '/bookmarks/$id', null, _quick);
           }
@@ -133,15 +144,9 @@ class BookmarkStore {
     }
   }
 
-  static const _quick = Duration(seconds: 8);
-
-  /// Swaps a temporary id for the server's in the list and the queue.
   Future<void> _replaceId(String itemId, int temp, int real) async {
     await _write(itemId, [
-      for (final b in read(itemId))
-        b.bookmarkId == temp
-            ? Chapter(start: b.start, title: b.title, bookmarkId: real)
-            : b,
+      for (final b in read(itemId)) b.id == temp ? b.copyWith(id: real) : b,
     ]);
     final queue = _queue();
     for (final op in queue) {
@@ -150,16 +155,16 @@ class BookmarkStore {
     await _saveQueue(queue);
   }
 
-  /// Fetches the server's bookmarks for one PDF and keeps them. Anything
-  /// still waiting to be sent wins, so the list never flickers back.
-  Future<List<Chapter>> refresh(String itemId) async {
+  /// Fresh bookmarks of a file from the server, kept on the device. Falls
+  /// back to what is saved when there is no server.
+  Future<List<PageMark>> refresh(String itemId) async {
     await flush();
     if (hasPending(itemId)) return read(itemId);
     try {
       final info = await api.call('GET', '/items/$itemId', null, _quick) as Map;
       final marks = [
         for (final b in info['bookmarks'] as List)
-          Chapter.fromJson(b as Map<String, dynamic>),
+          PageMark.fromJson({...(b as Map<String, dynamic>), 'item_id': itemId}),
       ];
       await _write(itemId, marks);
       return marks;
@@ -168,12 +173,32 @@ class BookmarkStore {
     }
   }
 
-  /// In the background: send what's waiting, then refresh the PDFs of the
-  /// downloaded lessons so their bookmarks are there offline.
-  Future<void> syncDownloaded(Iterable<Lesson> lessons) async {
+  /// Every bookmark of the user, newest first, for the "Mes recettes" list.
+  /// The last list that arrived is kept for offline use.
+  Future<({List<PageMark> marks, bool offline})> everything() async {
+    await flush();
+    try {
+      final data = await api.call('GET', '/bookmarks', null, _quick) as List;
+      await api.prefs.setString(_allKey, jsonEncode(data));
+      return (marks: _parse(data), offline: false);
+    } catch (_) {
+      final saved = api.prefs.getString(_allKey);
+      return (
+        marks: saved == null ? <PageMark>[] : _parse(jsonDecode(saved) as List),
+        offline: true,
+      );
+    }
+  }
+
+  List<PageMark> _parse(List<dynamic> data) => [
+        for (final b in data) PageMark.fromJson(b as Map<String, dynamic>),
+      ];
+
+  /// Keeps the bookmarks of downloaded books up to date on the device.
+  Future<void> syncDownloaded(Iterable<Book> books) async {
     if (!await flush()) return;
-    for (final lesson in lessons) {
-      for (final item in lesson.items.where((i) => i.kind == 'pdf')) {
+    for (final book in books) {
+      for (final item in book.documents) {
         await refresh(item.id);
       }
     }

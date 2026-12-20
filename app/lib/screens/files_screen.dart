@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../file_tree.dart';
 import '../models.dart';
 
-/// Pick files and folders of a lesson, to download or to delete them.
+/// Pick files and folders of a book, to download or to delete them.
 /// Pops with the ids of the chosen files, or null if the user goes back.
 ///
 /// Downloading shows every file, with a tick on those already on the device.
@@ -11,12 +11,12 @@ import '../models.dart';
 class FilesScreen extends StatefulWidget {
   const FilesScreen({
     super.key,
-    required this.lesson,
+    required this.book,
     required this.deleting,
     required this.sizeOnDevice,
   });
 
-  final Lesson lesson;
+  final Book book;
   final bool deleting;
 
   /// Bytes a file takes on the device, or null if it is not downloaded.
@@ -28,25 +28,25 @@ class FilesScreen extends StatefulWidget {
 
 class _FilesScreenState extends State<FilesScreen> {
   late final Map<String, int?> _onDevice = {
-    for (final item in widget.lesson.items)
+    for (final item in widget.book.items)
       if (item.isDownloadable) item.id: widget.sizeOnDevice(item.id),
   };
-  late final FileFolder _root = fileTree(widget.lesson.items.where(
+  late final FileFolder _root = fileTree(widget.book.items.where(
       (i) => i.isDownloadable && (!widget.deleting || _onDevice[i.id] != null)));
   final _selected = <String>{};
   final _closed = <FileFolder>{};
 
-  bool _selectable(LessonItem item) =>
+  bool _selectable(BookItem item) =>
       widget.deleting || _onDevice[item.id] == null;
 
-  int? _size(LessonItem item) => _onDevice[item.id] ?? item.size;
+  int? _size(BookItem item) => _onDevice[item.id] ?? item.size;
 
-  String _total(Iterable<LessonItem> items) {
+  String _total(Iterable<BookItem> items) {
     final sizes = items.map(_size).whereType<int>();
     return sizes.isEmpty ? '' : formatBytes(sizes.fold(0, (a, b) => a + b));
   }
 
-  void _toggle(Iterable<LessonItem> items) {
+  void _toggle(Iterable<BookItem> items) {
     final ids = items.where(_selectable).map((i) => i.id).toSet();
     setState(() {
       _selected.containsAll(ids)
@@ -56,14 +56,14 @@ class _FilesScreenState extends State<FilesScreen> {
   }
 
   /// true: all selected, false: none, null: some.
-  bool? _state(Iterable<LessonItem> items) {
+  bool? _state(Iterable<BookItem> items) {
     final ids = items.where(_selectable).map((i) => i.id).toList();
     final chosen = ids.where(_selected.contains).length;
     if (chosen == 0) return false;
     return chosen == ids.length ? true : null;
   }
 
-  static IconData _icon(LessonItem item) => switch (item.kind) {
+  static IconData _icon(BookItem item) => switch (item.kind) {
         'video' => Icons.movie_outlined,
         'audio' => Icons.audiotrack,
         'image' => Icons.image_outlined,
@@ -71,7 +71,7 @@ class _FilesScreenState extends State<FilesScreen> {
       };
 
   Widget _done() => Icon(Icons.check_circle,
-      color: Colors.green, semanticLabel: 'Downloaded');
+      color: Colors.green, semanticLabel: 'Téléchargé');
 
   // Loose files first: that is usually where the PDF is.
   List<Widget> _rows(FileFolder folder, int depth) => [
@@ -100,7 +100,7 @@ class _FilesScreenState extends State<FilesScreen> {
       subtitle: Text([
         _total(files),
         if (!widget.deleting && here > 0)
-          here == files.length ? 'downloaded' : '$here of ${files.length} downloaded',
+          here == files.length ? 'téléchargé' : '$here sur ${files.length} téléchargés',
       ].where((t) => t.isNotEmpty).join(' · ')),
       trailing: Icon(open ? Icons.expand_less : Icons.expand_more),
       onTap: () => setState(() {
@@ -109,7 +109,7 @@ class _FilesScreenState extends State<FilesScreen> {
     );
   }
 
-  Widget _fileRow(LessonItem item, int depth) {
+  Widget _fileRow(BookItem item, int depth) {
     final selectable = _selectable(item);
     return ListTile(
       contentPadding: EdgeInsets.only(left: 4 + depth * 20, right: 16),
@@ -123,7 +123,7 @@ class _FilesScreenState extends State<FilesScreen> {
       subtitle: Text([
         item.format,
         _total([item]),
-        if (!selectable) 'downloaded',
+        if (!selectable) 'téléchargé',
       ].where((t) => t.isNotEmpty).join(' · ')),
       trailing: Icon(_icon(item)),
       onTap: selectable ? () => _toggle([item]) : null,
@@ -135,27 +135,27 @@ class _FilesScreenState extends State<FilesScreen> {
     final all = _root.all.toList();
     final chosen = all.where((i) => _selected.contains(i.id)).toList();
     final size = _total(chosen);
-    final verb = widget.deleting ? 'Delete' : 'Download';
+    final verb = widget.deleting ? 'Supprimer' : 'Télécharger';
     return Scaffold(
       appBar: AppBar(
         title:
-            Text(widget.deleting ? 'Delete from this device' : 'Choose files'),
+            Text(widget.deleting ? 'Supprimer de cet appareil' : 'Choisir les fichiers'),
         actions: [
           if (all.any(_selectable))
             TextButton(
               onPressed: () => _toggle(all),
-              child: Text(_state(all) == true ? 'Select none' : 'Select all'),
+              child: Text(_state(all) == true ? 'Tout désélectionner' : 'Tout sélectionner'),
             ),
         ],
       ),
       body: ListView(
         children: [
           ListTile(
-            title: Text(widget.lesson.title,
+            title: Text(widget.book.title,
                 style: Theme.of(context).textTheme.titleMedium),
             subtitle: widget.deleting
-                ? Text('${_total(all)} on this device. '
-                    'Nothing is deleted from your server.')
+                ? Text('${_total(all)} sur cet appareil. '
+                    'Rien n’est supprimé de votre serveur.')
                 : null,
           ),
           ..._rows(_root, 0),
@@ -171,8 +171,8 @@ class _FilesScreenState extends State<FilesScreen> {
             icon: Icon(
                 widget.deleting ? Icons.delete_outline : Icons.download_outlined),
             label: Text(chosen.isEmpty
-                ? 'Select files to ${verb.toLowerCase()}'
-                : '$verb ${chosen.length} ${chosen.length == 1 ? 'file' : 'files'}'
+                ? 'Choisissez des fichiers'
+                : '$verb ${chosen.length} fichier${chosen.length == 1 ? '' : 's'}'
                     '${size.isEmpty ? '' : ' · $size'}'),
           ),
         ),

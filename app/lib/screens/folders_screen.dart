@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 
-/// Fix the scanner's guesses: turn a folder into a lesson, split it, or hide it.
+/// Fix the scanner's guesses: turn a folder into a book, split it, or hide it.
 class FoldersScreen extends StatefulWidget {
   const FoldersScreen({super.key, required this.api, this.path = ''});
 
@@ -52,9 +52,9 @@ class _FoldersScreenState extends State<FoldersScreen> {
   }
 
   static const _labels = {
-    'lesson': 'One lesson',
-    'collection': 'Separate lessons',
-    'ignore': 'Hidden',
+    'book': 'Un seul livre',
+    'collection': 'Livres distincts',
+    'ignore': 'Masqué',
   };
 
   @override
@@ -62,7 +62,7 @@ class _FoldersScreenState extends State<FoldersScreen> {
     final folders = _folders;
     return Scaffold(
       appBar: AppBar(
-          title: Text(widget.path.isEmpty ? 'Organise folders' : widget.path)),
+          title: Text(widget.path.isEmpty ? 'Organiser les dossiers' : widget.path)),
       body: _error != null
           ? Center(child: Text(_error!))
           : folders == null
@@ -71,7 +71,7 @@ class _FoldersScreenState extends State<FoldersScreen> {
                   children: [
                     for (final folder in folders)
                       ListTile(
-                        leading: Icon(folder['is_lesson'] == true
+                        leading: Icon(folder['is_book'] == true
                             ? Icons.school
                             : Icons.folder_outlined),
                         title: Text(folder['name'] as String),
@@ -92,14 +92,14 @@ class _FoldersScreenState extends State<FoldersScreen> {
                               _setRule(folder['path'] as String, rule),
                           itemBuilder: (_) => const [
                             PopupMenuItem(
-                                value: 'lesson',
-                                child: Text('Make this one lesson')),
+                                value: 'book',
+                                child: Text('En faire un seul livre')),
                             PopupMenuItem(
                                 value: 'collection',
-                                child: Text('Split into separate lessons')),
-                            PopupMenuItem(value: 'ignore', child: Text('Hide')),
+                                child: Text('Séparer en livres distincts')),
+                            PopupMenuItem(value: 'ignore', child: Text('Masquer')),
                             PopupMenuItem(
-                                value: 'auto', child: Text('Automatic')),
+                                value: 'auto', child: Text('Automatique')),
                           ],
                         ),
                       ),

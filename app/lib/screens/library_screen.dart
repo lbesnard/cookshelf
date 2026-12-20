@@ -6,17 +6,19 @@ import 'package:flutter/services.dart';
 
 import '../api.dart';
 import '../downloads.dart';
-import '../favourite_pages.dart';
 import '../file_tree.dart';
 import '../models.dart';
 import '../bookmark_sync.dart';
 import '../offline.dart';
 import '../sync_queue.dart';
 import '../tree.dart';
+import '../widgets/collections_sheet.dart';
 import '../widgets/theme_button.dart';
 import 'folders_screen.dart';
 import 'settings_screen.dart';
-import 'study_screen.dart';
+import 'bookmarks_screen.dart';
+import 'reader_screen.dart';
+import 'search_screen.dart';
 
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key, required this.api});
@@ -30,7 +32,7 @@ class LibraryScreen extends StatefulWidget {
 class _LibraryScreenState extends State<LibraryScreen> {
   late final Offline _offline = Offline(widget.api);
   late final Downloads _downloads = Downloads(_offline);
-  List<LessonSummary> _lessons = [];
+  List<BookSummary> _books = [];
   LibraryFilter _filter = LibraryFilter.all;
   String _query = '';
   String? _category;
@@ -40,26 +42,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   late final Set<String> _openFolders =
       (widget.api.prefs.getStringList('open_folders') ?? []).toSet();
 
-  late final AppLifecycleListener _lifecycle;
-  final _askedAbout = <String>{};
-  bool _asking = false;
+  List<Collection> _collections = [];
+  int? _collectionId;
 
   @override
   void initState() {
     super.initState();
     _downloads.addListener(_redraw);
-    _lifecycle = AppLifecycleListener(onResume: _offerReady);
     _load();
-  }
-
-  Future<void> _offerReady() async {
-    if (_asking || !_offline.supported || widget.api.offlineMode) return;
-    _asking = true;
-    try {
-      await offerReadyDownloads(context, _offline, _downloads, _askedAbout);
-    } finally {
-      _asking = false;
-    }
   }
 
   /// A dead server must not keep the app waiting for a minute.
@@ -72,7 +62,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   void dispose() {
     _downloads.removeListener(_redraw);
-    _lifecycle.dispose();
     super.dispose();
   }
 
@@ -82,7 +71,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     List<dynamic>? data;
     var offline = false;
     try {
-      data = await widget.api.call('GET', '/lessons', null, _quick) as List;
+      data = await widget.api.call('GET', '/books', null, _quick) as List;
       await widget.api.prefs.setString('library', jsonEncode(data));
     } catch (_) {
       offline = true;
@@ -90,18 +79,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
       if (cached != null) data = jsonDecode(cached) as List;
     }
     if (!offline) _syncBookmarks();
+    final collections = await loadCollections(widget.api);
     if (!mounted) return;
-    if (!offline) _offerReady();
-    final lessons = [
+    final books = [
       for (final l in data ?? [])
-        LessonSummary.fromJson(l as Map<String, dynamic>),
+        BookSummary.fromJson(l as Map<String, dynamic>),
     ];
     // Hearts changed while offline show at once.
-    SyncQueue(widget.api).applyToSummaries(lessons);
+    SyncQueue(widget.api).applyToSummaries(books);
     setState(() {
-      _lessons = lessons;
+      _books = books;
       _loading = false;
       _isOffline = offline;
+      _collections = collections;
       if (offline && _offline.supported) _filter = LibraryFilter.downloaded;
     });
   }
@@ -111,10 +101,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Future<void> _syncBookmarks() async {
     await SyncQueue(widget.api).flush();
     final downloaded = [
-      for (final id in _offline.lessonIds) _offline.lesson(id),
-    ].whereType<Lesson>();
-    for (final lesson in downloaded) {
-      await _offline.ensureCover(lesson.id);
+      for (final id in _offline.bookIds) _offline.book(id),
+    ].whereType<Book>();
+    for (final book in downloaded) {
+      await _offline.ensureCover(book.id);
     }
     await BookmarkStore(widget.api).syncDownloaded(downloaded);
   }
@@ -123,7 +113,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final on = !widget.api.offlineMode;
     await widget.api.setOfflineMode(on);
     if (on) {
-      _message('Offline mode: nothing is sent until you turn it off');
+      _message('Mode hors ligne : rien n’est envoyé tant que vous ne le désactivez pas');
     }
     setState(() => _loading = true);
     await _load(); // off: catches up with the server
@@ -133,68 +123,45 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void _message(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
-  Future<void> _toggleFavourite(LessonSummary lesson) async {
-    final wanted = !lesson.favourite;
-    setState(() => lesson.favourite = wanted);
+  Future<void> _toggleFavourite(BookSummary book) async {
+    final wanted = !book.favourite;
+    setState(() => book.favourite = wanted);
     // Kept on the device; the server gets it when it can.
-    await SyncQueue(widget.api).put(SyncQueue.favouriteKey(lesson.id),
-        wanted ? 'PUT' : 'DELETE', '/favourites/${lesson.id}');
+    await SyncQueue(widget.api).put(SyncQueue.favouriteKey(book.id),
+        wanted ? 'PUT' : 'DELETE', '/favourites/${book.id}');
   }
 
-  Future<void> _open(LessonSummary summary) => _openLesson(summary.id);
+  Future<void> _open(BookSummary summary) => _openBook(summary.id);
 
-  /// Lists the hearted PDF pages; one tap opens the lesson at that page.
-  Future<void> _showFavouritePages() async {
-    final hearts = FavouritePages(widget.api);
-    final chosen = await showModalBottomSheet<FavouritePage>(
-      context: context,
-      builder: (sheet) => StatefulBuilder(
-        builder: (sheet, redraw) {
-          final pages = hearts.all();
-          if (pages.isEmpty) {
-            return const Padding(
-              padding: EdgeInsets.all(24),
-              child: Text(
-                  'No favourite pages yet. In a PDF, open Bookmarks and tap '
-                  'the heart on one.'),
-            );
-          }
-          return ListView(
-            children: [
-              for (final f in pages)
-                ListTile(
-                  leading: const Icon(Icons.favorite, color: Colors.redAccent),
-                  title: Text(f.title),
-                  subtitle: Text('${f.lessonTitle} · p. ${f.page}'),
-                  onTap: () => Navigator.pop(sheet, f),
-                  trailing: IconButton(
-                    tooltip: 'Remove from favourite pages',
-                    icon: const Icon(Icons.close),
-                    onPressed: () async {
-                      await hearts.remove(f.itemId, f.page);
-                      redraw(() {});
-                    },
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
-    );
+  /// Every recipe bookmarked in any book; one tap opens it at that page.
+  Future<void> _showBookmarks() async {
+    final chosen = await Navigator.of(context).push(
+        MaterialPageRoute<PageMark>(
+            builder: (_) => BookmarksScreen(api: widget.api)));
     if (chosen != null) {
-      await _openLesson(chosen.lessonId,
-          itemId: chosen.itemId, page: chosen.page);
+      await _openBook(chosen.bookId, itemId: chosen.itemId, page: chosen.page);
     }
   }
 
-  Future<void> _openLesson(String id, {String? itemId, int? page}) async {
-    Lesson? lesson = _offline.lesson(id);
-    var fromDevice = lesson != null;
+  /// Search inside the books; a result opens the book at that page.
+  Future<void> _searchInside() async {
+    final chosen = await Navigator.of(context).push(MaterialPageRoute<SearchHit>(
+        builder: (_) => SearchScreen(api: widget.api, initial: _query)));
+    if (chosen != null) {
+      await _openBook(chosen.bookId,
+          itemId: chosen.itemId.isEmpty ? null : chosen.itemId,
+          page: chosen.page > 0 ? chosen.page : null);
+    }
+  }
+
+  Future<void> _openBook(String id, {String? itemId, int? page}) async {
+    Book? book = _offline.book(id);
+    var fromDevice = book != null;
     // Known to be offline and downloaded: don't wait for the server at all.
-    if (lesson == null || !(_isOffline || widget.api.offlineMode)) {
+    if (book == null || !(_isOffline || widget.api.offlineMode)) {
       try {
-        lesson = Lesson.fromJson(
-            await widget.api.call('GET', '/lessons/$id', null, _quick)
+        book = Book.fromJson(
+            await widget.api.call('GET', '/books/$id', null, _quick)
                 as Map<String, dynamic>);
         fromDevice = false;
       } catch (_) {
@@ -202,18 +169,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
       }
     }
     if (!mounted) return;
-    if (lesson == null) {
-      _message('This lesson is not available offline');
+    if (book == null) {
+      _message('Ce livre n’est pas disponible hors ligne');
       return;
     }
     // What you did offline and hasn't reached the server yet.
-    SyncQueue(widget.api).applyTo(lesson);
+    SyncQueue(widget.api).applyTo(book);
     await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => StudyScreen(
+      builder: (_) => ReaderScreen(
           api: widget.api,
           offline: _offline,
           downloads: _downloads,
-          lesson: lesson!,
+          book: book!,
           serverUnreachable: fromDevice,
           startItemId: itemId,
           startPage: page),
@@ -222,22 +189,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _rescan() async {
-    _message('Scanning library…');
+    _message('Resynchronisation de la bibliothèque…');
     try {
       final result = await widget.api.call('POST', '/scan') as Map;
       await _load();
-      if (mounted) _message('Found ${result['lessons']} lessons');
+      if (mounted) _message('${result['books']} livres trouvés');
     } catch (e) {
       if (mounted) _message('$e');
     }
   }
 
   IconData _icon(List<String> kinds) {
-    if (kinds.contains('video') || kinds.contains('dvd')) {
-      return Icons.smart_display_outlined;
+    if (kinds.contains('epub') && !kinds.contains('pdf')) {
+      return Icons.menu_book_outlined;
     }
-    if (kinds.contains('audio')) return Icons.headphones_outlined;
-    return Icons.description_outlined;
+    if (kinds.contains('pages')) return Icons.photo_library_outlined;
+    return Icons.picture_as_pdf_outlined;
   }
 
   void _toggleFolder(String path) {
@@ -259,25 +226,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
         PopupMenuItem(
             enabled: false,
             child: Text(row.name, overflow: TextOverflow.ellipsis)),
-        if (row.lesson == null)
+        if (row.book == null)
           const PopupMenuItem(
-              value: 'lesson', child: Text('Make this one lesson')),
+              value: 'book', child: Text('En faire un seul livre')),
         const PopupMenuItem(
-            value: 'collection', child: Text('Split into separate lessons')),
-        const PopupMenuItem(value: 'ignore', child: Text('Hide')),
-        const PopupMenuItem(value: 'auto', child: Text('Automatic')),
+            value: 'collection', child: Text('Séparer en livres distincts')),
+        const PopupMenuItem(value: 'ignore', child: Text('Masquer')),
+        const PopupMenuItem(value: 'auto', child: Text('Automatique')),
       ],
     );
     if (rule == null || !mounted) return;
-    _message('Updating library…');
+    _message('Mise à jour de la bibliothèque…');
     try {
       await widget.api.call('PUT', '/folders/rule',
           {'path': row.path, 'rule': rule == 'auto' ? null : rule});
       await _load();
       if (mounted) {
         _message(rule == 'ignore'
-            ? 'Hidden. Bring it back from Organise folders.'
-            : 'Done');
+            ? 'Masqué. Vous pouvez le rétablir dans Organiser les dossiers.'
+            : 'Fait');
       }
     } catch (e) {
       if (mounted) _message('$e');
@@ -285,10 +252,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Widget _treeLine(TreeRow row) {
-    final lesson = row.lesson;
+    final book = row.book;
     final indent = row.depth * 24.0;
-    final line = lesson != null
-        ? _lessonLine(lesson, indent: indent + 28, coverWidth: 48)
+    final line = book != null
+        ? _bookLine(book, indent: indent + 28, coverWidth: 48)
         : InkWell(
             onTap: () => _toggleFolder(row.path),
             child: Padding(
@@ -323,14 +290,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  /// The bin: the whole lesson, or only some of its files.
-  Future<void> _removeDownload(LessonSummary summary) async {
+  /// The bin: the whole book, or only some of its files.
+  Future<void> _removeDownload(BookSummary summary) async {
     if (_downloads.status(summary.id) != null) {
-      _message('Wait for the download to finish first');
+      _message('Attendez la fin du téléchargement');
       return;
     }
-    final lesson = _offline.lesson(summary.id);
-    if (lesson == null) return;
+    final book = _offline.book(summary.id);
+    if (book == null) return;
     final whole = await showModalBottomSheet<bool>(
       context: context,
       builder: (sheet) => SafeArea(
@@ -339,13 +306,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.delete_outline),
-              title: const Text('Delete the whole lesson'),
-              subtitle: Text(formatBytes(_offline.lessonSize(summary.id))),
+              title: const Text('Supprimer tout le livre'),
+              subtitle: Text(formatBytes(_offline.bookSize(summary.id))),
               onTap: () => Navigator.pop(sheet, true),
             ),
             ListTile(
               leading: const Icon(Icons.checklist),
-              title: const Text('Choose files or folders to delete'),
+              title: const Text('Choisir des fichiers à supprimer'),
               onTap: () => Navigator.pop(sheet, false),
             ),
           ],
@@ -354,43 +321,43 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
     if (whole == null || !mounted) return;
     if (whole) {
-      await deleteLessonDownload(context, _offline, summary.id, summary.title);
+      await deleteBookDownload(context, _offline, summary.id, summary.title);
     } else {
-      await deleteDownloadedFiles(context, _offline, lesson);
+      await deleteDownloadedFiles(context, _offline, book);
     }
     _redraw();
   }
 
-  /// A lesson with a large cover.
-  Widget _lessonLine(LessonSummary lesson,
+  /// A book with a large cover.
+  Widget _bookLine(BookSummary book,
       {double indent = 0, double coverWidth = 76}) {
     final text = Theme.of(context).textTheme;
     return InkWell(
-      onTap: () => _open(lesson),
+      onTap: () => _open(book),
       child: Padding(
         padding: EdgeInsets.fromLTRB(12 + indent, 8, 8, 8),
         child: Row(
           children: [
-            _cover(lesson, coverWidth),
+            _cover(book, coverWidth),
             const SizedBox(width: 16),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(lesson.title, style: text.titleMedium),
+                  Text(book.title, style: text.titleMedium),
                   const SizedBox(height: 4),
                   Text(
                     [
-                      if (lesson.artist.isNotEmpty) lesson.artist,
-                      lesson.category.replaceAll('_', ' '),
+                      if (book.author.isNotEmpty) book.author,
+                      book.category.replaceAll('_', ' '),
                     ].join(' · '),
                     style: text.bodyMedium,
                   ),
-                  if (_offline.lessonIds.contains(lesson.id))
+                  if (_offline.bookIds.contains(book.id))
                     Text(
-                        '${formatBytes(_offline.lessonSize(lesson.id))} on this device',
+                        '${formatBytes(_offline.bookSize(book.id))} sur cet appareil',
                         style: text.bodySmall),
-                  if (_downloads.status(lesson.id) case final status?)
+                  if (_downloads.status(book.id) case final status?)
                     Text(status,
                         style: text.bodySmall?.copyWith(
                             color: Theme.of(context).colorScheme.primary)),
@@ -399,16 +366,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
             if (_filter == LibraryFilter.downloaded)
               IconButton(
-                tooltip: 'Delete download',
+                tooltip: 'Supprimer le téléchargement',
                 icon: const Icon(Icons.delete_outline),
-                onPressed: () => _removeDownload(lesson),
+                onPressed: () => _removeDownload(book),
               ),
             IconButton(
-              tooltip: 'Favourite',
+              tooltip: 'Favori',
               icon: Icon(
-                  lesson.favourite ? Icons.favorite : Icons.favorite_border),
-              color: lesson.favourite ? Colors.redAccent : null,
-              onPressed: () => _toggleFavourite(lesson),
+                  book.favourite ? Icons.favorite : Icons.favorite_border),
+              color: book.favourite ? Colors.redAccent : null,
+              onPressed: () => _toggleFavourite(book),
             ),
           ],
         ),
@@ -416,9 +383,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _coverImage(LessonSummary lesson, Widget icon) {
-    // A downloaded lesson keeps its cover on the device.
-    final saved = _offline.coverPath(lesson.id);
+  Widget _coverImage(BookSummary book, Widget icon) {
+    // A downloaded book keeps its cover on the device.
+    final saved = _offline.coverPath(book.id);
     if (saved != null) {
       return Image(
         image: _offline.fileImage(saved),
@@ -428,7 +395,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
     if (widget.api.offlineMode) return icon;
     return Image.network(
-      widget.api.coverUri(lesson.id).toString(),
+      widget.api.coverUri(book.id).toString(),
       fit: BoxFit.cover,
       frameBuilder: (_, image, frame, __) => frame == null ? icon : image,
       errorBuilder: (_, __, ___) => icon,
@@ -436,33 +403,40 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   /// The cover, or an icon while it loads and when there is none.
-  Widget _cover(LessonSummary lesson, double width) {
+  Widget _cover(BookSummary book, double width) {
     final icon = ColoredBox(
       color: Theme.of(context).colorScheme.surfaceContainerHighest,
-      child: Center(child: Icon(_icon(lesson.kinds), size: width / 2)),
+      child: Center(child: Icon(_icon(book.kinds), size: width / 2)),
     );
     return SizedBox(
       width: width,
       height: width * 1.4,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(4),
-        child: _coverImage(lesson, icon),
+        child: _coverImage(book, icon),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final categories = {for (final l in _lessons) l.category}
+    final categories = {for (final l in _books) l.category}
         .where((c) => c.isNotEmpty)
         .toList()
       ..sort();
-    final shown = filterLessons(
-      _lessons,
+    final shown = filterBooks(
+      _books,
       query: _query,
       category: _category,
-      filter: _filter,
-      downloaded: _offline.lessonIds,
+      filter: _collectionId != null && _filter == LibraryFilter.all
+          ? LibraryFilter.collection
+          : _filter,
+      downloaded: _offline.bookIds,
+      inCollection: _collections
+              .where((c) => c.id == _collectionId)
+              .firstOrNull
+              ?.bookIds ??
+          const {},
     );
     // Searching or filtering opens every folder, so matches are visible.
     final rows = _tree
@@ -471,10 +445,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
         : const <TreeRow>[];
     return Scaffold(
       appBar: AppBar(
-        title: Text(_isOffline ? 'CookShelf (offline)' : 'CookShelf'),
+        title: Text(_isOffline ? 'CookShelf (hors ligne)' : 'CookShelf'),
         actions: [
           IconButton(
-              tooltip: _tree ? 'List view' : 'Folder view',
+              tooltip: _tree ? 'Vue en liste' : 'Vue en dossiers',
               onPressed: () {
                 setState(() => _tree = !_tree);
                 widget.api.prefs.setBool('tree_view', _tree);
@@ -483,20 +457,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
           if (_offline.supported)
             IconButton(
                 tooltip: widget.api.offlineMode
-                    ? 'Offline mode is on: tap to use the server'
-                    : 'Offline mode: use only downloaded lessons',
+                    ? 'Mode hors ligne activé : touchez pour utiliser le serveur'
+                    : 'Mode hors ligne : n’utiliser que les livres téléchargés',
                 onPressed: _toggleOfflineMode,
                 icon: Icon(widget.api.offlineMode
                     ? Icons.cloud_off
                     : Icons.cloud_outlined),
                 color: widget.api.offlineMode ? Colors.orangeAccent : null),
           IconButton(
-              tooltip: 'Favourite pages',
-              onPressed: _showFavouritePages,
-              icon: const Icon(Icons.bookmark_added_outlined)),
+              tooltip: 'Chercher dans les livres',
+              onPressed: _searchInside,
+              icon: const Icon(Icons.manage_search)),
+          IconButton(
+              tooltip: 'Mes recettes (signets)',
+              onPressed: _showBookmarks,
+              icon: const Icon(Icons.bookmarks_outlined)),
           ThemeButton(api: widget.api),
           IconButton(
-              tooltip: 'Refresh',
+              tooltip: 'Actualiser',
               onPressed: _load,
               icon: const Icon(Icons.refresh)),
           PopupMenuButton<String>(
@@ -515,17 +493,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
               }
             },
             itemBuilder: (_) => [
-              if (_offline.supported)
-                const PopupMenuItem(value: 'settings', child: Text('Settings')),
+              const PopupMenuItem(value: 'settings', child: Text('Réglages')),
               if (widget.api.isAdmin) ...[
                 const PopupMenuItem(
-                    value: 'folders', child: Text('Organise folders')),
+                    value: 'folders', child: Text('Organiser les dossiers')),
                 const PopupMenuItem(
-                    value: 'scan', child: Text('Rescan library')),
+                    value: 'scan', child: Text('Resynchroniser la bibliothèque')),
               ],
               PopupMenuItem(
                   value: 'logout',
-                  child: Text('Log out ${widget.api.username}')),
+                  child: Text('Se déconnecter (${widget.api.username})')),
             ],
           ),
         ],
@@ -537,7 +514,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             child: TextField(
               decoration: const InputDecoration(
                 prefixIcon: Icon(Icons.search),
-                hintText: 'Search artist, title…',
+                hintText: 'Titre, auteur…',
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
@@ -550,11 +527,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
             child: Row(
               children: [
                 for (final (filter, label) in [
-                  (LibraryFilter.all, 'All'),
-                  (LibraryFilter.favourites, 'Favourites'),
-                  (LibraryFilter.recent, 'Recent'),
+                  (LibraryFilter.all, 'Tous'),
+                  (LibraryFilter.favourites, 'Favoris'),
+                  (LibraryFilter.recent, 'Récents'),
                   if (_offline.supported)
-                    (LibraryFilter.downloaded, 'Downloaded'),
+                    (LibraryFilter.downloaded, 'Téléchargés'),
                 ])
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -568,13 +545,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 DropdownButton<String?>(
                   value: categories.contains(_category) ? _category : null,
                   items: [
-                    const DropdownMenuItem(child: Text('All categories')),
+                    const DropdownMenuItem(child: Text('Toutes les catégories')),
                     for (final c in categories)
                       DropdownMenuItem(
                           value: c, child: Text(c.replaceAll('_', ' '))),
                   ],
                   onChanged: (v) => setState(() => _category = v),
                 ),
+                if (_collections.isNotEmpty) ...[
+                  const SizedBox(width: 12),
+                  DropdownButton<int?>(
+                    value: _collections.any((c) => c.id == _collectionId)
+                        ? _collectionId
+                        : null,
+                    items: [
+                      const DropdownMenuItem(child: Text('Toutes les collections')),
+                      for (final c in _collections)
+                        DropdownMenuItem(value: c.id, child: Text(c.name)),
+                    ],
+                    onChanged: (v) => setState(() => _collectionId = v),
+                  ),
+                ],
               ],
             ),
           ),
@@ -582,12 +573,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : shown.isEmpty
-                    ? const Center(child: Text('No lessons here'))
+                    ? const Center(child: Text('Aucun livre'))
                     : ListView.builder(
                         itemCount: _tree ? rows.length : shown.length,
                         itemBuilder: (context, index) => _tree
                             ? _treeLine(rows[index])
-                            : _lessonLine(shown[index]),
+                            : _bookLine(shown[index]),
                       ),
           ),
         ],

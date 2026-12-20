@@ -12,7 +12,7 @@ class ThemeButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return IconButton(
-      tooltip: dark ? 'Day mode' : 'Night mode',
+      tooltip: dark ? 'Mode jour' : 'Mode nuit',
       onPressed: () => api.setDarkMode(!dark),
       icon: Icon(dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
     );

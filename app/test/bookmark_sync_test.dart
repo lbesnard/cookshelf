@@ -26,7 +26,7 @@ void main() {
         return http.Response(
             jsonEncode({
               'bookmarks': [
-                {'id': 7, 'start': 3, 'title': 'Soup'}
+                {'id': 7, 'page': 3, 'title': 'Soup', 'note': ''}
               ]
             }),
             200);
@@ -35,9 +35,10 @@ void main() {
     }));
     final store = BookmarkStore(api);
 
-    var marks = await store.add('it', 3, 'Soup');
+    var marks = await store.add('it', 3, 'Soup', 'less salt');
     expect(marks.single.title, 'Soup');
-    marks = await store.rename('it', marks.single.bookmarkId!, 'Tomato soup');
+    expect(store.on('it', 3)?.note, 'less salt');
+    marks = await store.edit('it', marks.single.id!, 'Tomato soup', 'less salt');
     expect(store.read('it').single.title, 'Tomato soup'); // still on the device
     expect(await store.flush(), isFalse); // offline: stays queued
     expect(store.hasPending('it'), isTrue);
@@ -46,8 +47,9 @@ void main() {
     expect(await store.flush(), isTrue);
     expect(calls, ['POST /api/items/it/bookmarks', 'PUT /api/bookmarks/7']);
     expect(store.hasPending('it'), isFalse);
-    expect(store.read('it').single.bookmarkId, 7);
+    expect(store.read('it').single.id, 7);
 
+    expect((await store.refresh('it')).single.page, 3);
     await store.remove('it', 7);
     expect(store.read('it'), isEmpty);
     expect(await store.flush(), isTrue);

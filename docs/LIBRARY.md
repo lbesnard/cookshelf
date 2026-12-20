@@ -55,4 +55,4 @@ you can paste a recipe into Mealie or any other app.
 | --- | --- |
 | PDF | In the app |
 | JPG / PNG / WebP photos in a folder | In the app, as a PDF |
-| EPUB | Text is searchable; reading in the app is being added |
+| EPUB | In the app as plain text, chapter by chapter (pictures and layout are left out). Searchable, and the text can be copied |

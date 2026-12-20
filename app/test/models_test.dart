@@ -1,102 +1,112 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cookshelf/models.dart';
 
-LessonSummary lesson(String id,
-        {String artist = '', bool favourite = false, int? lastOpened}) =>
-    LessonSummary(
+BookSummary book(String id,
+        {String author = '',
+        String title = '',
+        bool favourite = false,
+        int? lastOpened}) =>
+    BookSummary(
       id: id,
-      title: 'Title $id',
-      artist: artist,
-      category: 'Jazz',
+      title: title.isEmpty ? 'Titre $id' : title,
+      author: author,
+      category: 'Gâteaux',
       kinds: const ['pdf'],
       favourite: favourite,
       lastOpened: lastOpened,
     );
 
 void main() {
-  final lessons = [
-    lesson('a', artist: 'Stefan Grossman', lastOpened: 1),
-    lesson('b', favourite: true, lastOpened: 2),
-    lesson('c'),
+  final books = [
+    book('a', author: 'Pierre Hermé', title: 'Crème brûlée', lastOpened: 1),
+    book('b', favourite: true, lastOpened: 2),
+    book('c'),
   ];
-  List<String> ids(List<LessonSummary> l) => [for (final x in l) x.id];
+  List<String> ids(List<BookSummary> l) => [for (final x in l) x.id];
 
-  test('search matches every word in any order', () {
-    expect(ids(filterLessons(lessons, query: 'grossman stefan')), ['a']);
+  test('search matches every word in any order, ignoring accents', () {
+    expect(ids(filterBooks(books, query: 'herme pierre')), ['a']);
+    expect(ids(filterBooks(books, query: 'CREME brulee')), ['a']);
+    expect(ids(filterBooks(books, query: 'Crème')), ['a']);
   });
 
-  test('favourites, recent and downloaded filters', () {
+  test('favourites, recent, downloaded and collection filters', () {
+    expect(ids(filterBooks(books, filter: LibraryFilter.favourites)), ['b']);
+    expect(ids(filterBooks(books, filter: LibraryFilter.recent)), ['b', 'a']);
     expect(
-        ids(filterLessons(lessons, filter: LibraryFilter.favourites)), ['b']);
-    expect(
-        ids(filterLessons(lessons, filter: LibraryFilter.recent)), ['b', 'a']);
-    expect(
-        ids(filterLessons(lessons,
+        ids(filterBooks(books,
             filter: LibraryFilter.downloaded, downloaded: {'c'})),
         ['c']);
+    expect(
+        ids(filterBooks(books,
+            filter: LibraryFilter.collection, inCollection: {'a', 'c'})),
+        ['a', 'c']);
   });
 
-  test('PDFs come before cover scans', () {
-    final parsed = Lesson.fromJson({
+  test('only readable files are documents, and they know their format', () {
+    final parsed = Book.fromJson({
       'id': 'x',
       'title': 't',
       'items': [
         {'id': '1', 'path': 'a.jpg', 'kind': 'image', 'title': 'a'},
         {'id': '2', 'path': 'b.pdf', 'kind': 'pdf', 'title': 'b'},
+        {'id': '3', 'path': 'c.epub', 'kind': 'epub', 'title': 'c'},
+        {'id': '4', 'path': 'photos', 'kind': 'pages', 'title': 'd'},
       ],
     });
-    expect([for (final i in parsed.documents) i.id], ['2', '1']);
+    expect([for (final i in parsed.documents) i.id], ['2', '3', '4']);
+    expect([for (final i in parsed.documents) i.extension],
+        ['pdf', 'epub', 'pdf']);
+    expect(parsed.documents[2].format, 'Photos');
+  });
+
+  test('a scan with no text can be OCR\'d, until it has been', () {
+    BookItem item({required bool searchable, required bool ocr}) =>
+        BookItem.fromJson({
+          'id': '1',
+          'path': 'a.pdf',
+          'kind': 'pdf',
+          'title': 'a',
+          'searchable': searchable,
+          'ocr': ocr ? 1 : 0,
+        });
+    expect(item(searchable: false, ocr: false).canOcr, isTrue);
+    expect(item(searchable: false, ocr: true).canOcr, isFalse);
+    expect(item(searchable: true, ocr: false).canOcr, isFalse);
   });
 
   test('server address gets a sensible scheme', () {
-    expect(normaliseServerUrl('guitar.example.com/'),
-        'https://guitar.example.com');
+    expect(normaliseServerUrl('recettes.example.com/'),
+        'https://recettes.example.com');
     expect(normaliseServerUrl('192.168.1.10:8085'), 'http://192.168.1.10:8085');
     expect(normaliseServerUrl('nas:8085'), 'http://nas:8085');
-    expect(normaliseServerUrl('http://guitar.example.com'),
-        'http://guitar.example.com');
+    expect(normaliseServerUrl('http://recettes.example.com'),
+        'http://recettes.example.com');
   });
 
-  test('previous and next chapter', () {
-    final chapters = [
-      for (final s in [0.0, 30.0, 60.0]) Chapter(start: s, title: '$s'),
-    ];
-    expect(adjacentChapter(chapters, 10, forward: true), 30);
-    expect(adjacentChapter(chapters, 31, forward: false), 0);
-    expect(adjacentChapter(chapters, 45, forward: false), 30);
-    expect(adjacentChapter(chapters, 60, forward: true), null);
-    expect(adjacentChapter(const [], 5, forward: false), null);
+  test('bookmarks and collections read the server\'s replies', () {
+    final mark = PageMark.fromJson({
+      'id': 7,
+      'item_id': 'i',
+      'book_id': 'b',
+      'page': 42,
+      'title': 'Paris-Brest',
+      'note': 'moins de sucre',
+      'book_title': 'Desserts',
+    });
+    expect((mark.page, mark.note, mark.bookTitle), (42, 'moins de sucre', 'Desserts'));
+    final collection = Collection.fromJson(
+        {'id': 1, 'name': 'Noël', 'book_ids': ['a', 'b']});
+    expect(collection.bookIds, {'a', 'b'});
   });
 
-  test('file format from the name', () {
-    LessonItem item(String path, String kind) => LessonItem(
-        id: 'i', path: path, kind: kind, title: 't', section: '');
-    expect(item('a/b.mp4', 'video').format, 'MP4');
-    expect(item('a/Vol. 1/clip.AVI', 'video').format, 'AVI');
-    expect(item('a/VIDEO_TS/VTS_01_1.VOB', 'dvd').format, 'DVD');
-  });
-
-  test('conversion progress message', () {
-    expect(conversionText({'state': 'queued'}),
-        'Waiting for another conversion…');
-    expect(conversionText({'state': 'running', 'progress': 0.425, 'eta': 150}),
-        'Converting… 42%, about 3 min left');
-    expect(conversionText({'state': 'running', 'progress': 0.9, 'eta': 20}),
-        'Converting… 90%, about 20 s left');
-  });
-
-  test('a renamed file chapter replaces the original', () {
-    final merged = mergeChapters([
-      Chapter(start: 0, title: 'Chapter 1'),
-      Chapter(start: 30, title: 'Chapter 2'),
-    ], [
-      Chapter(start: 30.2, title: 'Solo', bookmarkId: 1),
-    ]);
-    expect(merged.map((c) => c.title), ['Chapter 1', 'Solo']);
-  });
-
-  test('formatTime', () {
-    expect(formatTime(const Duration(seconds: 65)), '01:05');
-    expect(formatTime(const Duration(hours: 1, seconds: 5)), '1:00:05');
+  test('search results read the snippet markers', () {
+    final hit = SearchHit.fromJson({
+      'item_id': 'i',
+      'book_id': 'b',
+      'page': 3,
+      'snippet': 'une \x02crème\x03 brûlée',
+    });
+    expect(hit.snippet.contains('\x02'), isTrue);
   });
 }

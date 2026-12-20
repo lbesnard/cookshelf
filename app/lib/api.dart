@@ -15,12 +15,6 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
-/// The server tried to convert a file and could not. Unlike a lost
-/// connection, waiting longer won't help.
-class ConversionFailed extends ApiException {
-  ConversionFailed(String message) : super(500, message);
-}
-
 /// The server connection and the logged-in session.
 class Api extends ChangeNotifier {
   Api(this._prefs, {http.Client? client}) : _client = client ?? http.Client() {
@@ -72,22 +66,21 @@ class Api extends ChangeNotifier {
 
   Uri _uri(String path) => Uri.parse('$server/api$path');
 
-  /// URL usable by video and PDF widgets.
-  Uri fileUri(String itemId, {bool download = false, String? quality}) =>
+  /// URL usable by the PDF viewer and the downloader.
+  Uri fileUri(String itemId, {bool download = false}) =>
       _uri('/items/$itemId/file').replace(queryParameters: {
         'token': token ?? '',
         if (download) 'download': '1',
-        if (quality != null) 'quality': quality,
       });
 
-  /// The lesson's cover picture. Lessons without one give a 404.
-  Uri coverUri(String lessonId) => _uri('/lessons/$lessonId/cover')
+  /// The book's cover picture. Books without one give a 404.
+  Uri coverUri(String bookId) => _uri('/books/$bookId/cover')
       .replace(queryParameters: {'token': token ?? ''});
 
   Future<dynamic> call(String method, String path,
       [Object? body, Duration timeout = const Duration(seconds: 60)]) async {
     if (offlineMode && path != '/login') {
-      throw ApiException(0, 'Offline mode is on');
+      throw ApiException(0, 'Le mode hors ligne est activé');
     }
     final request = http.Request(method, _uri(path));
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
@@ -108,7 +101,7 @@ class Api extends ChangeNotifier {
       if (response.statusCode == 401 && token != null) await _forget();
       final message = data is Map ? data['error'] as String? : null;
       throw ApiException(
-          response.statusCode, message ?? 'Error ${response.statusCode}');
+          response.statusCode, message ?? 'Erreur ${response.statusCode}');
     }
     return data;
   }
