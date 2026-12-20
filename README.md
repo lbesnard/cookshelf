@@ -1,4 +1,4 @@
-# CookShelf
+# <img src="docs/icon.svg" width="48" height="48" alt="" align="top"> CookShelf
 
 A self-hosted home for the cookbooks you own: PDFs, EPUBs and photographed
 pages. Web app and Android app, in French, with offline downloads.
