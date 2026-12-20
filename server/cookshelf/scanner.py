@@ -34,6 +34,7 @@ MIN_PAGES = 3
 _WEB_FILE = re.compile(r"\.(html?|js|css)$", re.I)
 _JUNK_DIRS = re.compile(r"^(__macosx|\.thumbnails|thumbs?)$", re.I)
 _PART = re.compile(r"^(tome|partie|part|vol|volume|chapitre)s?[\s._-]*\d+\b", re.I)
+_NAMES_COVER = {"cover", "folder", "front"}
 _PUBLISHER_TAIL = re.compile(r"[-_ ]*\(?welib\.org[_)\-\d]*$", re.I)
 
 
@@ -127,6 +128,10 @@ class _Dir:
     def videos(self) -> list[str]:
         return [f for f in self.files if kind_of(f) == "video"]
 
+    def has_videos(self) -> bool:
+        """A video here or below."""
+        return bool(self.videos()) or any(d.has_videos() for d in self.dirs.values())
+
     def images(self) -> list[str]:
         return [f for f in self.files if kind_of(f) == "image"]
 
@@ -167,9 +172,17 @@ def _folder_book(node: _Dir, category: str, rules) -> Book | None:
     items = _collect_items(node, node.path, rules)
     author, title = split_author(node.name)
     if not any(i.kind in ("pdf", "epub") for i in items):
-        if any(i.kind == "video" for i in items):
+        videos = [i for i in items if i.kind == "video"]
+        if videos:
             # Videos (and their pictures) shown as a playlist.
-            return Book(node.path, title, author, category, items)
+            extra = []
+            shots = [i for i in items if i.kind == "image" and not i.section
+                     and posixpath.basename(i.path).rsplit(".", 1)[0].lower() not in _NAMES_COVER]
+            if len(videos) <= 3 and shots:
+                # A recipe video with screenshots of its text: the screenshots
+                # also become a readable, searchable, copyable book of pages.
+                extra = [Item(node.path, "pages", title)]
+            return Book(node.path, title, author, category, extra + items)
         pictures = [i for i in items if i.kind == "image"]
         if len(pictures) < MIN_PAGES:
             return None  # a lone cover, not a book
@@ -179,8 +192,16 @@ def _folder_book(node: _Dir, category: str, rules) -> Book | None:
 
 
 def _loose_books(node: _Dir, category: str) -> list[Book]:
-    """Each PDF or EPUB in a collection folder is a book of its own."""
+    """Each PDF, EPUB or video in a collection folder is a book of its own."""
     books = []
+    for name in sorted(node.videos(), key=natural_key):
+        stem = name.rsplit(".", 1)[0].strip()
+        author, title = split_author(stem)
+        if len(stem) > 60 and " " not in stem:
+            # "AQP7Bq75NV-LqI76n3…": an opaque download name says nothing.
+            author, title = "", f"{node.name.replace('_', ' ') or 'Vidéo'} (vidéo)"
+        path = posixpath.join(node.path, name if stem in node.dirs else stem)
+        books.append(Book(path, title, author, category, [Item(posixpath.join(node.path, name), "video", stem)]))
     for name in sorted(node.documents(), key=natural_key):
         stem = name.rsplit(".", 1)[0].strip()
         author, title = split_author(stem)
@@ -196,7 +217,9 @@ def _guess(node: _Dir) -> str:
         return "ignore"
     documents = node.documents()
     if node.videos() and not node.has_readable():
-        return "book"  # a folder of videos, whatever its subfolders
+        # A folder of videos is a playlist, unless it holds folders of videos
+        # too (a folder per recipe): then each of those is a book.
+        return "collection" if any(d.has_videos() for d in node.dirs.values()) else "book"
     subdirs = [d for d in node.dirs.values() if d.has_documents() or len(d.images()) >= MIN_PAGES]
     if len(documents) >= 2:
         return "collection"

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -77,6 +78,8 @@ class PdfViewState extends State<PdfView> {
   String? _failure;
   Map? _diagnosis;
   bool _loadingWhole = false;
+  int _received = 0;
+  int? _total;
 
   late int _page = widget.startPage ?? widget.item.progress?.round() ?? 1;
   int _pages = 1;
@@ -421,7 +424,21 @@ class PdfViewState extends State<PdfView> {
       if (bytes == null) {
         return _failure != null
             ? _problem(_failure!)
-            : const Center(child: CircularProgressIndicator());
+            : Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(
+                        value: _total == null || _total == 0
+                            ? null
+                            : _received / _total!),
+                    const SizedBox(height: 12),
+                    Text(_total == null
+                        ? 'Chargement…'
+                        : 'Chargement par morceaux : ${formatBytes(_received)} / ${formatBytes(_total!)}'),
+                  ],
+                ),
+              );
       }
       return PdfViewer.data(bytes,
           key: key,
@@ -431,11 +448,7 @@ class PdfViewState extends State<PdfView> {
           initialPageNumber: _page);
     }
     return PdfViewer.uri(widget.api.fileUri(widget.item.id),
-        key: key,
-        preferRangeAccess: _mode == 1,
-        controller: _pdf,
-        params: params,
-        initialPageNumber: _page);
+        key: key, controller: _pdf, params: params, initialPageNumber: _page);
   }
 
   /// The first two failures try another way of loading. A third means
@@ -445,33 +458,72 @@ class PdfViewState extends State<PdfView> {
     _handledMode = _mode;
     if (widget.offline.filePath(widget.bookId, widget.item.id) != null) return;
     if (_mode == 0) {
-      setState(() => _mode = 1);
-    } else if (_mode == 1) {
       _loadWhole();
     } else {
       _diagnose();
     }
   }
 
+  /// Downloads the file in small pieces, each one retried on its own. A
+  /// connection that gets cut after a few megabytes (some routers and proxies
+  /// do) then only costs one piece, not the whole book.
   Future<void> _loadWhole() async {
     setState(() {
       _mode = 2;
       _bytes = null;
       _failure = null;
       _loadingWhole = true;
+      _received = 0;
+      _total = null;
     });
+    final client = http.Client();
     try {
-      final reply = await http.get(widget.api.fileUri(widget.item.id));
-      if (reply.statusCode != 200) {
-        throw 'le serveur répond ${reply.statusCode}';
+      const piece = 512 * 1024;
+      final out = BytesBuilder(copy: false);
+      while (_total == null || out.length < _total!) {
+        final from = out.length;
+        Uint8List? got;
+        Object? last;
+        for (var attempt = 0; attempt < 6 && got == null; attempt++) {
+          if (!mounted) return;
+          try {
+            final request =
+                http.Request('GET', widget.api.fileUri(widget.item.id))
+                  ..headers['Range'] = 'bytes=$from-${from + piece - 1}';
+            final reply = await http.Response.fromStream(await client
+                    .send(request)
+                    .timeout(const Duration(seconds: 30)))
+                .timeout(const Duration(seconds: 60));
+            if (reply.statusCode == 200) {
+              // The server ignored the range: this is the whole file.
+              got = reply.bodyBytes;
+              _total = got.length;
+            } else if (reply.statusCode == 206) {
+              got = reply.bodyBytes;
+              final total = reply.headers['content-range']?.split('/').last;
+              _total = int.tryParse(total ?? '') ?? _total;
+            } else {
+              throw 'le serveur répond ${reply.statusCode}';
+            }
+          } catch (e) {
+            last = e;
+            await Future<void>.delayed(
+                Duration(milliseconds: 400 * (attempt + 1)));
+          }
+        }
+        if (got == null) throw last ?? 'téléchargement interrompu';
+        out.add(got);
+        if (mounted) setState(() => _received = out.length);
+        if (_total == null) break;
       }
-      if (mounted) setState(() => _bytes = reply.bodyBytes);
+      if (mounted) setState(() => _bytes = out.takeBytes());
     } catch (e) {
       if (mounted) {
         setState(() => _failure = '$e');
         _diagnose();
       }
     } finally {
+      client.close();
       if (mounted) setState(() => _loadingWhole = false);
     }
   }
@@ -499,7 +551,7 @@ class PdfViewState extends State<PdfView> {
   Widget _problem(Object error) {
     final d = _diagnosis;
     final String verdict;
-    if (_loadingWhole || (_mode < 2 && d == null)) {
+    if (_loadingWhole || (_mode == 0 && d == null)) {
       verdict = 'Nouvelle tentative…';
     } else if (d == null) {
       verdict = 'Vérification du fichier sur le serveur…';
@@ -533,11 +585,28 @@ class PdfViewState extends State<PdfView> {
               const SizedBox(height: 12),
               Text(verdict, textAlign: TextAlign.center),
               const SizedBox(height: 8),
-              SelectableText('$error',
+              Text('$error',
                   textAlign: TextAlign.center,
+                  maxLines: 4,
+                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall),
               const SizedBox(height: 16),
-              OutlinedButton(onPressed: _retry, child: const Text('Réessayer')),
+              Wrap(
+                spacing: 8,
+                children: [
+                  OutlinedButton(
+                      onPressed: _retry, child: const Text('Réessayer')),
+                  OutlinedButton(
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(
+                          text:
+                              '${widget.item.path}\n$error\n$_failure\n$_diagnosis'));
+                      if (mounted) showMessage(context, 'Message copié');
+                    },
+                    child: const Text('Copier le message'),
+                  ),
+                ],
+              ),
             ],
           ),
         ),

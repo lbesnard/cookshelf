@@ -76,13 +76,22 @@ def test_preview_reads_tree_output():
 
 
 def test_folder_of_videos_is_one_playlist():
-    books = scan_paths([
-        "Conticini live/Cookies.mp4", "Conticini live/Brioche.mp4",
-        "Conticini live/Saison 2/Tarte.mp4", "Conticini live/cover.jpg",
-    ])
+    books = scan_paths(["Conticini live/Cookies.mp4", "Conticini live/Brioche.mp4", "Conticini live/cover.jpg"])
     assert len(books) == 1
-    assert [i.kind for i in books[0].items].count("video") == 3
+    assert [i.kind for i in books[0].items].count("video") == 2
     assert books[0].title == "Conticini live"
+
+
+def test_a_folder_per_recipe_makes_a_book_per_recipe():
+    books = scan_paths([
+        "Facebook/Lasagne/video.mp4", "Facebook/Lasagne/Screenshot_1.jpg", "Facebook/Lasagne/Screenshot_2.jpg",
+        "Facebook/Gnocchi/video.mp4", "Facebook/loose.mp4",
+    ])
+    by_title = {b.title: b for b in books}
+    assert set(by_title) == {"Lasagne", "Gnocchi", "Loose"}
+    # The screenshots of a recipe become a readable book of pages, beside the video.
+    assert [i.kind for i in by_title["Lasagne"].items][0] == "pages"
+    assert "pages" not in [i.kind for i in by_title["Gnocchi"].items]
 
 
 def test_videos_next_to_a_pdf_stay_with_the_book():
