@@ -1,7 +1,7 @@
 name: cookshelf
 description: Client for the CookShelf cookbook server.
 publish_to: none
-version: 0.2.0+200
+version: 0.3.0+300
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
