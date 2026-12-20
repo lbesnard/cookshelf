@@ -325,3 +325,42 @@ def test_only_admin_can_rename(app):
     kid, kid_headers = login(app, "kid")
     assert kid.put(f"/api/books/{book['id']}/name", json={"title": "x"}, headers=kid_headers).status_code == 403
     assert client.put("/api/books/nope/name", json={"title": "x"}, headers=headers).status_code == 404
+
+
+def test_tags_are_shared_cleaned_and_survive_a_rescan(app, config):
+    client, headers = login(app, "kid")
+    book_id = book_named(client, headers, "Desserts")["id"]
+    reply = client.put(f"/api/books/{book_id}/tags", headers=headers,
+                       json={"tags": [" Glace ", "chocolat", "glace", ""]})
+    assert reply.get_json()["tags"] == ["chocolat", "glace"]
+    rescan(config, app.extensions["cookshelf_db"])
+    other, other_headers = login(app, "admin")
+    book = other.get(f"/api/books/{book_id}", headers=other_headers).get_json()
+    assert book["tags"] == ["chocolat", "glace"]
+    listed = next(b for b in other.get("/api/books", headers=other_headers).get_json() if b["id"] == book_id)
+    assert listed["tags"] == ["chocolat", "glace"]
+    assert {t["tag"] for t in other.get("/api/tags", headers=other_headers).get_json()} == {"chocolat", "glace"}
+    other.put(f"/api/books/{book_id}/tags", headers=other_headers, json={"tags": []})
+    assert other.get("/api/tags", headers=other_headers).get_json() == []
+
+
+def test_check_tells_a_damaged_pdf_from_a_good_one(app, config):
+    client, headers = login(app)
+    item = book_named(client, headers, "Desserts")["items"][0]["id"]
+    reply = client.get(f"/api/items/{item}/check", headers=headers).get_json()
+    assert reply["ok"] and reply["pages"] == 2
+    (config.library / "Gateaux" / "Autre.pdf").write_bytes(b"%PDF-1.4 not really a pdf")
+    item = book_named(client, headers, "Autre")["items"][0]["id"]
+    reply = client.get(f"/api/items/{item}/check", headers=headers).get_json()
+    assert not reply["ok"] and reply["error"]
+
+
+def test_videos_are_served_with_their_own_type(app, config):
+    (config.library / "Live").mkdir()
+    (config.library / "Live" / "Cookies.mp4").write_bytes(b"\x00" * 64)
+    rescan(config, app.extensions["cookshelf_db"])
+    client, headers = login(app)
+    book = book_named(client, headers, "Live")
+    assert book["items"][0]["kind"] == "video"
+    reply = client.get(f"/api/items/{book['items'][0]['id']}/file", headers={**headers, "Range": "bytes=0-9"})
+    assert reply.status_code == 206 and reply.mimetype == "video/mp4"

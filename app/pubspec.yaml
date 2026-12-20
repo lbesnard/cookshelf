@@ -12,6 +12,7 @@ dependencies:
   flutter:
     sdk: flutter
   http: ^1.2.0
+  video_player: ^2.9.0
   path_provider: ^2.1.0
   pdfrx: ^2.0.0
   shared_preferences: ^2.2.0

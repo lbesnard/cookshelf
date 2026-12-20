@@ -9,6 +9,7 @@ class BookSummary {
     this.bookmarks = 0,
     this.lastOpened,
     this.path = '',
+    this.tags = const [],
   });
 
   final String id;
@@ -25,6 +26,9 @@ class BookSummary {
   final String path;
   final int? lastOpened;
 
+  /// Shared labels ("glace", "chocolat").
+  List<String> tags;
+
   factory BookSummary.fromJson(Map<String, dynamic> json) => BookSummary(
         id: json['id'] as String,
         title: json['title'] as String,
@@ -35,6 +39,7 @@ class BookSummary {
         bookmarks: json['bookmarks'] as int? ?? 0,
         lastOpened: json['last_opened'] as int?,
         path: json['path'] as String? ?? '',
+        tags: List<String>.from(json['tags'] as List? ?? const []),
       );
 
   Map<String, dynamic> toJson() => {
@@ -42,6 +47,7 @@ class BookSummary {
         'title': title,
         'author': author,
         'category': category,
+        'tags': tags,
         'kinds': kinds,
         'favourite': favourite,
         'bookmarks': bookmarks,
@@ -67,7 +73,8 @@ class BookItem {
   final String id;
   final String path;
 
-  /// 'pdf', 'epub', 'pages' (photographed pages, served as a PDF) or 'image'.
+  /// 'pdf', 'epub', 'pages' (photographed pages, served as a PDF), 'video' or
+  /// 'image' (a loose picture).
   final String kind;
   final String title;
   final String section;
@@ -89,6 +96,11 @@ class BookItem {
 
   bool get isDocument => kind == 'pdf' || kind == 'epub' || kind == 'pages';
   bool get isEpub => kind == 'epub';
+  bool get isVideo => kind == 'video';
+  bool get isPhoto => kind == 'image';
+
+  /// Played or looked at as it is, not read page by page.
+  bool get isMedia => isVideo || isPhoto;
 
   /// Whether the file can be kept on the device for offline use.
   bool get isDownloadable => isDocument;
@@ -104,6 +116,8 @@ class BookItem {
   String get format => switch (kind) {
         'pages' => 'Photos',
         'epub' => 'EPUB',
+        'video' => 'Vidéo',
+        'image' => 'Photo',
         _ => 'PDF',
       };
 
@@ -142,6 +156,7 @@ class Book {
     required this.items,
     required this.favourite,
     this.collections = const [],
+    this.tags = const [],
   });
 
   final String id;
@@ -153,6 +168,11 @@ class Book {
   /// Ids of the user's collections this book is in.
   List<int> collections;
 
+  List<String> tags;
+
+  /// Videos and loose pictures, played or viewed one by one.
+  List<BookItem> get media => items.where((i) => i.isMedia).toList();
+
   /// What can be read: PDFs, photo books and EPUBs. Loose cover pictures are not.
   List<BookItem> get documents => items.where((i) => i.isDocument).toList();
 
@@ -162,6 +182,7 @@ class Book {
         author: json['author'] as String? ?? '',
         favourite: json['favourite'] as bool? ?? false,
         collections: List<int>.from(json['collections'] as List? ?? const []),
+        tags: List<String>.from(json['tags'] as List? ?? const []),
         items: [
           for (final item in json['items'] as List)
             BookItem.fromJson(item as Map<String, dynamic>),
@@ -174,6 +195,7 @@ class Book {
         'author': author,
         'favourite': favourite,
         'collections': collections,
+        'tags': tags,
         'items': [for (final item in items) item.toJson()],
       };
 }
@@ -306,6 +328,7 @@ List<BookSummary> filterBooks(
   LibraryFilter filter = LibraryFilter.all,
   Set<String> downloaded = const {},
   Set<String> inCollection = const {},
+  String? tag,
 }) {
   final words = fold(query).split(RegExp(r'\s+'))
     ..removeWhere((w) => w.isEmpty);
@@ -319,7 +342,9 @@ List<BookSummary> filterBooks(
     if (filter == LibraryFilter.collection && !inCollection.contains(l.id)) {
       return false;
     }
-    final text = fold('${l.author} ${l.title} ${l.category}');
+    if (tag != null && !l.tags.contains(tag)) return false;
+    final text =
+        fold('${l.author} ${l.title} ${l.category} ${l.tags.join(' ')}');
     return words.every(text.contains);
   }).toList();
   if (filter == LibraryFilter.recent) {

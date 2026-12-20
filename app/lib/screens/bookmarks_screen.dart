@@ -39,7 +39,7 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
 
   Future<void> _edit(PageMark m) async {
     final changed = await askBookmark(context,
-        title: m.title, note: m.note, heading: 'Modifier le signet');
+        title: m.title, note: m.note, heading: 'Modifier le marque-page');
     if (changed == null || m.id == null) return;
     await _store.edit(m.itemId, m.id!, changed.title, changed.note);
     await _load();
@@ -90,7 +90,7 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
                           child: Padding(
                           padding: EdgeInsets.all(24),
                           child: Text(
-                              'Aucun signet. Dans un livre, touchez l’icône de signet pour garder une recette.',
+                              'Aucun marque-page. Dans un livre, touchez l’icône de marque-page pour garder une recette.',
                               textAlign: TextAlign.center),
                         ))
                       : ListView(

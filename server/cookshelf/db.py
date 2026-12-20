@@ -104,6 +104,16 @@ MIGRATIONS = [
         author TEXT NOT NULL
     );
     """,
+    # Tags shared by everyone ("glace", "chocolat"). No foreign key, like
+    # book_names: a rescan rebuilds `books` and the tags must stay.
+    """
+    CREATE TABLE book_tags (
+        book_id TEXT NOT NULL,
+        tag TEXT NOT NULL,
+        PRIMARY KEY (book_id, tag)
+    );
+    CREATE INDEX book_tags_tag ON book_tags (tag);
+    """,
 ]
 
 

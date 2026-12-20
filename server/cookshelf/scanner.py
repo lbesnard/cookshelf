@@ -22,6 +22,8 @@ KINDS = {
     "pdf": {"pdf"},
     "epub": {"epub"},
     "image": {"jpg", "jpeg", "png", "webp"},
+    # What browsers and phones play without conversion.
+    "video": {"mp4", "m4v", "mov", "webm"},
 }
 _EXT_KIND = {ext: kind for kind, exts in KINDS.items() for ext in exts}
 DOCUMENT_KINDS = ("pdf", "epub", "pages")
@@ -118,6 +120,13 @@ class _Dir:
     def documents(self) -> list[str]:
         return [f for f in self.files if kind_of(f) in ("pdf", "epub")]
 
+    def has_readable(self) -> bool:
+        """A PDF or EPUB here or below."""
+        return bool(self.documents()) or any(d.has_readable() for d in self.dirs.values())
+
+    def videos(self) -> list[str]:
+        return [f for f in self.files if kind_of(f) == "video"]
+
     def images(self) -> list[str]:
         return [f for f in self.files if kind_of(f) == "image"]
 
@@ -158,6 +167,9 @@ def _folder_book(node: _Dir, category: str, rules) -> Book | None:
     items = _collect_items(node, node.path, rules)
     author, title = split_author(node.name)
     if not any(i.kind in ("pdf", "epub") for i in items):
+        if any(i.kind == "video" for i in items):
+            # Videos (and their pictures) shown as a playlist.
+            return Book(node.path, title, author, category, items)
         pictures = [i for i in items if i.kind == "image"]
         if len(pictures) < MIN_PAGES:
             return None  # a lone cover, not a book
@@ -183,6 +195,8 @@ def _guess(node: _Dir) -> str:
     if node.is_saved_webpage():
         return "ignore"
     documents = node.documents()
+    if node.videos() and not node.has_readable():
+        return "book"  # a folder of videos, whatever its subfolders
     subdirs = [d for d in node.dirs.values() if d.has_documents() or len(d.images()) >= MIN_PAGES]
     if len(documents) >= 2:
         return "collection"

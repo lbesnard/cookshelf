@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:pdfrx/pdfrx.dart';
 
 import '../api.dart';
+import '../file_tree.dart' show formatBytes;
 import '../models.dart';
 import '../offline.dart';
 import '../sync_queue.dart';
@@ -65,6 +68,16 @@ class PdfView extends StatefulWidget {
 
 class PdfViewState extends State<PdfView> {
   final _pdf = PdfViewerController();
+
+  // Loading a PDF can fail on the way (a dropped connection, a proxy) while the
+  // file is fine. 0 streams it, 1 asks for ranges, 2 downloads it whole first.
+  int _mode = 0;
+  int _handledMode = -1;
+  Uint8List? _bytes;
+  String? _failure;
+  Map? _diagnosis;
+  bool _loadingWhole = false;
+
   late int _page = widget.startPage ?? widget.item.progress?.round() ?? 1;
   int _pages = 1;
 
@@ -379,6 +392,10 @@ class PdfViewState extends State<PdfView> {
       onPageChanged: _pageChanged,
       // This widget handles the keyboard.
       keyHandlerParams: const PdfViewerKeyHandlerParams(enabled: false),
+      errorBannerBuilder: (context, error, stack, ref) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _failed('$error'));
+        return _problem(error);
+      },
     );
     final local = widget.offline.filePath(widget.bookId, widget.item.id);
     return Listener(
@@ -393,8 +410,138 @@ class PdfViewState extends State<PdfView> {
       child: local != null
           ? PdfViewer.file(local,
               controller: _pdf, params: params, initialPageNumber: _page)
-          : PdfViewer.uri(widget.api.fileUri(widget.item.id),
-              controller: _pdf, params: params, initialPageNumber: _page),
+          : _remote(params),
+    );
+  }
+
+  Widget _remote(PdfViewerParams params) {
+    final key = ValueKey('pdf-${widget.item.id}-$_mode');
+    if (_mode == 2) {
+      final bytes = _bytes;
+      if (bytes == null) {
+        return _failure != null
+            ? _problem(_failure!)
+            : const Center(child: CircularProgressIndicator());
+      }
+      return PdfViewer.data(bytes,
+          key: key,
+          sourceName: 'item-${widget.item.id}',
+          controller: _pdf,
+          params: params,
+          initialPageNumber: _page);
+    }
+    return PdfViewer.uri(widget.api.fileUri(widget.item.id),
+        key: key,
+        preferRangeAccess: _mode == 1,
+        controller: _pdf,
+        params: params,
+        initialPageNumber: _page);
+  }
+
+  /// The first two failures try another way of loading. A third means
+  /// something is really wrong: ask the server whether the file is readable.
+  void _failed(String error) {
+    if (!mounted || _handledMode == _mode) return;
+    _handledMode = _mode;
+    if (widget.offline.filePath(widget.bookId, widget.item.id) != null) return;
+    if (_mode == 0) {
+      setState(() => _mode = 1);
+    } else if (_mode == 1) {
+      _loadWhole();
+    } else {
+      _diagnose();
+    }
+  }
+
+  Future<void> _loadWhole() async {
+    setState(() {
+      _mode = 2;
+      _bytes = null;
+      _failure = null;
+      _loadingWhole = true;
+    });
+    try {
+      final reply = await http.get(widget.api.fileUri(widget.item.id));
+      if (reply.statusCode != 200) {
+        throw 'le serveur répond ${reply.statusCode}';
+      }
+      if (mounted) setState(() => _bytes = reply.bodyBytes);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _failure = '$e');
+        _diagnose();
+      }
+    } finally {
+      if (mounted) setState(() => _loadingWhole = false);
+    }
+  }
+
+  Future<void> _diagnose() async {
+    try {
+      final reply =
+          await widget.api.call('GET', '/items/${widget.item.id}/check');
+      if (mounted) setState(() => _diagnosis = reply as Map);
+    } catch (e) {
+      if (mounted) setState(() => _diagnosis = {'ok': null, 'error': '$e'});
+    }
+  }
+
+  void _retry() => setState(() {
+        _mode = 0;
+        _handledMode = -1;
+        _bytes = null;
+        _failure = null;
+        _diagnosis = null;
+      });
+
+  /// Says which file failed (the address bar never changes, so the user could
+  /// not tell us otherwise) and whether the file itself is damaged.
+  Widget _problem(Object error) {
+    final d = _diagnosis;
+    final String verdict;
+    if (_loadingWhole || (_mode < 2 && d == null)) {
+      verdict = 'Nouvelle tentative…';
+    } else if (d == null) {
+      verdict = 'Vérification du fichier sur le serveur…';
+    } else if (d['ok'] == true) {
+      verdict = 'Le fichier est lisible sur le serveur '
+          '(${d['pages']} pages, ${formatBytes(d['size'] as int)}). '
+          'Le problème vient du transfert : connexion coupée, ou limite du '
+          'proxy / du réseau.';
+    } else if (d['ok'] == false) {
+      verdict = 'Le fichier est abîmé sur le serveur : ${d['error']}. '
+          'Il faut le remplacer par une autre copie.';
+    } else {
+      verdict = 'Le serveur ne répond pas : ${d['error']}';
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline, size: 40),
+              const SizedBox(height: 12),
+              Text('Impossible d’ouvrir ce PDF',
+                  style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              SelectableText(widget.item.path,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall),
+              const SizedBox(height: 12),
+              Text(verdict, textAlign: TextAlign.center),
+              const SizedBox(height: 8),
+              SelectableText('$error',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall),
+              const SizedBox(height: 16),
+              OutlinedButton(onPressed: _retry, child: const Text('Réessayer')),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -455,8 +602,8 @@ class PdfViewState extends State<PdfView> {
           if (widget.onBookmark != null)
             IconButton(
               tooltip: widget.bookmarked
-                  ? 'Modifier le signet'
-                  : 'Ajouter un signet ici',
+                  ? 'Modifier le marque-page'
+                  : 'Ajouter un marque-page ici',
               onPressed: widget.onBookmark,
               color: widget.bookmarked ? Colors.redAccent : null,
               icon: Icon(
