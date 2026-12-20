@@ -56,6 +56,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   var _epub = GlobalKey<EpubViewState>();
   late final BookmarkStore _marks = BookmarkStore(widget.api);
   late final List<BookItem> _documents = widget.book.documents;
+  bool _showVideo = true;
   late int _index = _firstIndex();
   int? _startPage;
   int _page = 1;
@@ -777,123 +778,163 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final book = widget.book;
     final marked = item != null && _marks.on(item.id, _page) != null;
     final status = widget.downloads.status(book.id);
-    return Scaffold(
-      appBar: _fullscreen
-          ? null
-          : AppBar(
-              title: Text(
-                _documents.length > 1 && item != null
-                    ? '${book.title} · ${item.label}'
-                    : book.title,
-                overflow: TextOverflow.ellipsis,
-              ),
-              actions: [
-                if (!widget.api.offlineMode && !widget.serverUnreachable)
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            Navigator.of(context).maybePop(),
+      },
+      child: Scaffold(
+        appBar: _fullscreen
+            ? null
+            : AppBar(
+                title: Text(
+                  _documents.length > 1 && item != null
+                      ? '${book.title} · ${item.label}'
+                      : book.title,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                actions: [
+                  if (!widget.api.offlineMode && !widget.serverUnreachable)
+                    IconButton(
+                      tooltip: 'Modifier : nom et étiquettes',
+                      icon: const Icon(Icons.edit_outlined),
+                      onPressed: _rename,
+                    ),
+                  // A PDF has these on its own toolbar.
+                  if (item != null && item.isEpub && !_unavailable(item)) ...[
+                    IconButton(
+                      tooltip: marked
+                          ? 'Modifier le marque-page'
+                          : 'Ajouter un marque-page ici',
+                      icon:
+                          Icon(marked ? Icons.bookmark : Icons.bookmark_border),
+                      color: marked ? Colors.redAccent : null,
+                      onPressed: _bookmarkHere,
+                    ),
+                    IconButton(
+                      tooltip: 'Voir le texte de la page',
+                      icon: const Icon(Icons.subject),
+                      onPressed: _showText,
+                    ),
+                    IconButton(
+                      tooltip: 'Copier le texte de la page',
+                      icon: const Icon(Icons.copy_all_outlined),
+                      onPressed: _copyNow,
+                    ),
+                  ],
                   IconButton(
-                    tooltip: 'Modifier : nom et étiquettes',
-                    icon: const Icon(Icons.edit_outlined),
-                    onPressed: _rename,
+                    tooltip: 'Favori',
+                    icon: Icon(book.favourite
+                        ? Icons.favorite
+                        : Icons.favorite_border),
+                    color: book.favourite ? Colors.redAccent : null,
+                    onPressed: _toggleFavourite,
                   ),
-                // A PDF has these on its own toolbar.
-                if (item != null && item.isEpub && !_unavailable(item)) ...[
-                  IconButton(
-                    tooltip: marked
-                        ? 'Modifier le marque-page'
-                        : 'Ajouter un marque-page ici',
-                    icon: Icon(marked ? Icons.bookmark : Icons.bookmark_border),
-                    color: marked ? Colors.redAccent : null,
-                    onPressed: _bookmarkHere,
-                  ),
-                  IconButton(
-                    tooltip: 'Voir le texte de la page',
-                    icon: const Icon(Icons.subject),
-                    onPressed: _showText,
-                  ),
-                  IconButton(
-                    tooltip: 'Copier le texte de la page',
-                    icon: const Icon(Icons.copy_all_outlined),
-                    onPressed: _copyNow,
+                  PopupMenuButton<String>(
+                    onSelected: (choice) async {
+                      switch (choice) {
+                        case 'bookmarks':
+                          await _showBookmarks();
+                        case 'file':
+                          await _pickFile();
+                        case 'video':
+                          setState(() => _showVideo = !_showVideo);
+                        case 'media':
+                          await Navigator.of(context)
+                              .push(MaterialPageRoute<void>(
+                                  builder: (_) => Scaffold(
+                                        appBar: AppBar(title: Text(book.title)),
+                                        body: MediaBody(
+                                            api: widget.api, items: book.media),
+                                      )));
+                        case 'collections':
+                          await showCollectionsSheet(
+                              context, widget.api, book.id, () {});
+                        case 'download':
+                          await _downloadMenu();
+                        case 'ocr':
+                          await _ocrBook();
+                        case 'awake':
+                          _toggleKeepAwake();
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      if (item != null)
+                        const PopupMenuItem(
+                            value: 'bookmarks',
+                            child: Text('Marque-pages du livre')),
+                      if (_documents.length > 1)
+                        const PopupMenuItem(
+                            value: 'file', child: Text('Choisir un fichier')),
+                      if (_documents.isNotEmpty &&
+                          book.media.any((i) => i.isVideo))
+                        PopupMenuItem(
+                            value: 'video',
+                            child: Text(_showVideo
+                                ? 'Masquer la vidéo'
+                                : 'Afficher la vidéo')),
+                      if (_documents.isNotEmpty && book.media.isNotEmpty)
+                        const PopupMenuItem(
+                            value: 'media', child: Text('Vidéos et photos')),
+                      const PopupMenuItem(
+                          value: 'collections', child: Text('Collections')),
+                      if (widget.offline.supported)
+                        const PopupMenuItem(
+                            value: 'download', child: Text('Télécharger')),
+                      if (item != null &&
+                          (item.kind == 'pdf' || item.kind == 'pages') &&
+                          !widget.api.offlineMode &&
+                          !widget.serverUnreachable)
+                        const PopupMenuItem(
+                            value: 'ocr',
+                            child: Text('OCR : reconnaître le texte du livre')),
+                      CheckedPopupMenuItem(
+                          value: 'awake',
+                          checked: _keepAwake,
+                          child: const Text('Garder l’écran allumé')),
+                    ],
                   ),
                 ],
-                IconButton(
-                  tooltip: 'Favori',
-                  icon: Icon(
-                      book.favourite ? Icons.favorite : Icons.favorite_border),
-                  color: book.favourite ? Colors.redAccent : null,
-                  onPressed: _toggleFavourite,
-                ),
-                PopupMenuButton<String>(
-                  onSelected: (choice) async {
-                    switch (choice) {
-                      case 'bookmarks':
-                        await _showBookmarks();
-                      case 'file':
-                        await _pickFile();
-                      case 'media':
-                        await Navigator.of(context)
-                            .push(MaterialPageRoute<void>(
-                                builder: (_) => Scaffold(
-                                      appBar: AppBar(title: Text(book.title)),
-                                      body: MediaBody(
-                                          api: widget.api, items: book.media),
-                                    )));
-                      case 'collections':
-                        await showCollectionsSheet(
-                            context, widget.api, book.id, () {});
-                      case 'download':
-                        await _downloadMenu();
-                      case 'ocr':
-                        await _ocrBook();
-                      case 'awake':
-                        _toggleKeepAwake();
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    if (item != null)
-                      const PopupMenuItem(
-                          value: 'bookmarks',
-                          child: Text('Marque-pages du livre')),
-                    if (_documents.length > 1)
-                      const PopupMenuItem(
-                          value: 'file', child: Text('Choisir un fichier')),
-                    if (_documents.isNotEmpty && book.media.isNotEmpty)
-                      const PopupMenuItem(
-                          value: 'media', child: Text('Vidéos et photos')),
-                    const PopupMenuItem(
-                        value: 'collections', child: Text('Collections')),
-                    if (widget.offline.supported)
-                      const PopupMenuItem(
-                          value: 'download', child: Text('Télécharger')),
-                    if (item != null &&
-                        (item.kind == 'pdf' || item.kind == 'pages') &&
-                        !widget.api.offlineMode &&
-                        !widget.serverUnreachable)
-                      const PopupMenuItem(
-                          value: 'ocr',
-                          child: Text('OCR : reconnaître le texte du livre')),
-                    CheckedPopupMenuItem(
-                        value: 'awake',
-                        checked: _keepAwake,
-                        child: const Text('Garder l’écran allumé')),
-                  ],
-                ),
-              ],
-              bottom: status == null
-                  ? null
-                  : PreferredSize(
-                      preferredSize: const Size.fromHeight(24),
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child:
-                            Text(status, style: const TextStyle(fontSize: 12)),
+                bottom: status == null
+                    ? null
+                    : PreferredSize(
+                        preferredSize: const Size.fromHeight(24),
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(status,
+                              style: const TextStyle(fontSize: 12)),
+                        ),
                       ),
-                    ),
-            ),
-      body: item == null
-          ? (book.media.isNotEmpty
-              ? MediaBody(api: widget.api, items: book.media)
-              : const Center(child: Text('Rien à lire dans ce livre.')))
-          : _body(item),
+              ),
+        body: item == null
+            ? (book.media.isNotEmpty
+                ? MediaBody(api: widget.api, items: book.media)
+                : const Center(child: Text('Rien à lire dans ce livre.')))
+            : _withVideo(book, item),
+      ),
     );
+  }
+
+  /// A recipe with a video and its pages: the video beside the pages (or above
+  /// them on a narrow screen), so the two can be followed together.
+  Widget _withVideo(Book book, BookItem item) {
+    final videos = book.media.where((i) => i.isVideo).toList();
+    if (videos.isEmpty || !_showVideo) return _body(item);
+    final video = MediaBody(
+        key: const ValueKey('side-video'), api: widget.api, items: videos);
+    return LayoutBuilder(builder: (context, box) {
+      if (box.maxWidth >= 700) {
+        return Row(children: [
+          Expanded(child: video),
+          const VerticalDivider(width: 1),
+          Expanded(child: _body(item)),
+        ]);
+      }
+      return Column(children: [
+        SizedBox(height: box.maxHeight * 0.35, child: video),
+        const Divider(height: 1),
+        Expanded(child: _body(item)),
+      ]);
+    });
   }
 }

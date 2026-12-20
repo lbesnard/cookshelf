@@ -18,6 +18,7 @@ class _LoginScreenState extends State<LoginScreen> {
   late final _user = TextEditingController(text: widget.api.username);
   final _password = TextEditingController();
   bool _remember = true;
+  bool _showPassword = false;
   bool _busy = false;
   String? _error;
 
@@ -77,9 +78,21 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
                 TextField(
                   controller: _password,
-                  obscureText: true,
+                  obscureText: !_showPassword,
                   autofillHints: const [AutofillHints.password],
-                  decoration: const InputDecoration(labelText: 'Mot de passe'),
+                  decoration: InputDecoration(
+                    labelText: 'Mot de passe',
+                    suffixIcon: IconButton(
+                      tooltip: _showPassword
+                          ? 'Masquer le mot de passe'
+                          : 'Afficher le mot de passe',
+                      icon: Icon(_showPassword
+                          ? Icons.visibility_off
+                          : Icons.visibility),
+                      onPressed: () =>
+                          setState(() => _showPassword = !_showPassword),
+                    ),
+                  ),
                   onSubmitted: (_) => _submit(),
                 ),
                 CheckboxListTile(
