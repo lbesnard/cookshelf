@@ -170,8 +170,12 @@ class Book {
 
   List<String> tags;
 
-  /// Videos and loose pictures, played or viewed one by one.
-  List<BookItem> get media => items.where((i) => i.isMedia).toList();
+  /// Videos and loose pictures, played or viewed one by one. Pictures already
+  /// bound into a readable book of pages are not repeated.
+  List<BookItem> get media {
+    final bound = items.any((i) => i.kind == 'pages');
+    return items.where((i) => i.isVideo || (i.isPhoto && !bound)).toList();
+  }
 
   /// What can be read: PDFs, photo books and EPUBs. Loose cover pictures are not.
   List<BookItem> get documents => items.where((i) => i.isDocument).toList();
