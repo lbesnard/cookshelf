@@ -1,0 +1,10 @@
+.git
+**/build
+**/.dart_tool
+**/__pycache__
+**/*.egg-info
+**/*.jks
+**/key.properties
+.venv
+data
+cache

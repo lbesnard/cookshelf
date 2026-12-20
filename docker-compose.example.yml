@@ -1,0 +1,43 @@
+# Copy to docker-compose.yml, edit the paths and password, then:
+#   docker compose up -d
+# and open http://localhost:8085
+services:
+  cookshelf:
+    image: ghcr.io/lbesnard/cookshelf:latest
+    # build: .          # use this instead to build from source
+    container_name: cookshelf
+    restart: unless-stopped
+    user: "1000:1000"
+    ports:
+      - "8085:8085"
+    volumes:
+      # Your cookbooks. Mounted read-only: CookShelf never changes them.
+      - /path/to/your/cookbooks:/library:ro
+      # Accounts, favourites, bookmarks, search index. Back this up.
+      - ./data:/data
+      # Covers and photo books assembled into PDFs. Safe to delete.
+      - ./cache:/cache
+    environment:
+      # Creates the first admin account. Ignored once any account exists.
+      COOKSHELF_ADMIN_USER: "admin"
+      COOKSHELF_ADMIN_PASSWORD: "change-me-please"
+      # The library is re-read this often, in hours, so new books appear on
+      # their own. 0 turns it off; "Resynchroniser" in Settings always works.
+      # COOKSHELF_SCAN_HOURS: "24"
+      # Languages OCR reads (Tesseract codes).
+      # COOKSHELF_OCR_LANGS: "fra+eng"
+      # Uncomment when behind Traefik (or another reverse proxy).
+      # COOKSHELF_BEHIND_PROXY: "1"
+    # Traefik example. Adjust the host, entrypoint, resolver and network, then
+    # remove "ports:" above if you only want https access.
+    # labels:
+    #   - traefik.enable=true
+    #   - traefik.http.routers.cookshelf.rule=Host(`recettes.example.com`)
+    #   - traefik.http.routers.cookshelf.entrypoints=websecure
+    #   - traefik.http.routers.cookshelf.tls.certresolver=letsencrypt
+    #   - traefik.http.services.cookshelf.loadbalancer.server.port=8085
+    # networks: [traefik]
+
+# networks:
+#   traefik:
+#     external: true

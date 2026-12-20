@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+
+# Local runtime folders
+/data/
+/cache/
+/docker-compose.yml
+
+# Flutter
+app/.dart_tool/
+app/build/
+app/.flutter-plugins*
+
+# Signing keys must never be committed
+*.jks
+*.keystore
+key.properties

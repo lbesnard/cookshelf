@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cookshelf"
+version = "0.1.0"
+description = "Self-hosted library and reader for cookbooks (PDF, EPUB, photographed pages)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["flask>=3.0", "waitress>=3.0", "pillow>=10", "pypdfium2>=4.30"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+cookshelf = "cookshelf.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["server"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["server"]
