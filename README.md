@@ -32,7 +32,12 @@ docker compose exec cookshelf cookshelf user alice
 
 ## Android
 
-Install the APK from the Releases page, enter your server address and log in.
+[<img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/lbesnard/cookshelf)
+
+Add CookShelf to [Obtainium](https://github.com/ImranR98/Obtainium) with the
+badge to get updates, or install the APK from the
+[Releases page](https://github.com/lbesnard/cookshelf/releases/latest). Then
+enter your server address and log in.
 A domain such as `recettes.example.com` uses https; an IP such as
 `192.168.1.10:8085` uses plain http. Tap the download icon on a book to keep it
 offline.
